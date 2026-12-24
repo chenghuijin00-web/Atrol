@@ -6,7 +6,7 @@ export interface ScreenViewportOptions {
   /** 可滚动的画面视口元素 */
   viewportRef: Ref<HTMLElement | null>
   /** 远程画面 img 元素（用于精确锚点与自然宽高比计算） */
-  imgRef: Ref<HTMLImageElement | null>
+  imgRef: Ref<HTMLImageElement | HTMLCanvasElement | null>
   /** 放大倍数上限，默认 3 */
   maxZoom?: number
   /** 滚轮是否只在 1x 下转发给远程电脑，默认 true */
@@ -120,7 +120,7 @@ export function useScreenViewport(options: ScreenViewportOptions) {
       return
     }
     const img = options.imgRef.value
-    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    if (img instanceof HTMLImageElement && img.naturalWidth > 0 && img.naturalHeight > 0) {
       imgAspectRatio.value = img.naturalWidth / img.naturalHeight
     }
   }

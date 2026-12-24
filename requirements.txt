@@ -7,3 +7,4 @@ websockets>=13.0
 mss>=9.0.1
 pillow>=10.0.0
 python-multipart>=0.0.9
+imageio-ffmpeg==0.6.0; sys_platform == "win32" and platform_machine == "AMD64"

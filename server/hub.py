@@ -41,6 +41,8 @@ class AgentSession:
     recent_requests: dict[str, float] = field(default_factory=dict)
     approval: dict | None = None
     subscribers: dict[WebSocket, tuple[int, str]] = field(default_factory=dict)
+    video_clients: set[WebSocket] = field(default_factory=set)
+    needs_key: set[WebSocket] = field(default_factory=set)
     streaming_display_id: int | None = None
     last_watchers: list[dict[str, int]] = field(default_factory=list)
 
@@ -150,6 +152,8 @@ class RealtimeHub:
                 ws=ws,
                 displays=list(dev.displays),
                 subscribers=carried_subs,
+                video_clients=set(old.video_clients) if old else set(),
+                needs_key=set(carried_subs),
             )
             self._agents[dev.id] = sess
         if old_ws is not None:
@@ -217,6 +221,8 @@ class RealtimeHub:
             for sess in self._agents.values():
                 if ws in sess.subscribers:
                     del sess.subscribers[ws]
+                    sess.video_clients.discard(ws)
+                    sess.needs_key.discard(ws)
                     affected_agents.append(sess)
         for sess in affected_agents:
             await self._sync_stream_subscription(sess)
@@ -361,9 +367,17 @@ class RealtimeHub:
                 for other in self._agents.values():
                     if other is not sess and ws in other.subscribers:
                         del other.subscribers[ws]
+                        other.video_clients.discard(ws)
+                        other.needs_key.discard(ws)
                         affected_others.append(other)
                 sess.subscribers.pop(ws, None)
                 sess.subscribers[ws] = (display_id, quality)
+                if msg.get("codec") == "h264":
+                    sess.video_clients.add(ws)
+                    sess.needs_key.add(ws)
+                else:
+                    sess.video_clients.discard(ws)
+                    sess.needs_key.discard(ws)
             for other in affected_others:
                 await self._sync_stream_subscription(other)
             await self._sync_stream_subscription(sess)
@@ -371,6 +385,8 @@ class RealtimeHub:
         elif mtype == "screen.unsubscribe":
             async with self._lock:
                 sess.subscribers.pop(ws, None)
+                sess.video_clients.discard(ws)
+                sess.needs_key.discard(ws)
             await self._sync_stream_subscription(sess)
 
         elif mtype in ("apps.open", "apps.close"):
@@ -526,12 +542,15 @@ class RealtimeHub:
         else:
             # One stream per display, shared by clients. The last selection also serves legacy agents.
             streams = dict(sess.subscribers.values())
+            legacy = {did for c, (did, _) in sess.subscribers.items() if c not in sess.video_clients}
             target_display, quality = next(reversed(sess.subscribers.values()))
             sess.streaming_display_id = target_display
             try:
                 await sess.ws.send_json(
                     {"type": "screen.start", "display_id": target_display, "quality": quality,
-                     "streams": [{"display_id": did, "quality": q} for did, q in streams.items()]}
+                     "streams": [{"display_id": did, "quality": q,
+                                  "codec": "webp" if did in legacy else "h264"}
+                                 for did, q in streams.items()]}
                 )
             except Exception:
                 pass
@@ -565,6 +584,24 @@ class RealtimeHub:
             except Exception:
                 pass
 
+    async def handle_video(self, sess: AgentSession, data: bytes) -> None:
+        if self._agents.get(sess.device_id) is not sess or not 9 < len(data) <= 8 * 1024 * 1024:
+            return
+        display = int.from_bytes(data[:4], "big")
+        # Device identity comes from the authenticated session, never the agent packet.
+        raw = sess.device_id.encode() + b"\n" + data
+        for client, (did, _) in sess.subscribers.items():
+            if did != display or client not in sess.video_clients:
+                continue
+            pending = self._frame_writers.get(client)
+            if pending and not pending.done():
+                sess.needs_key.add(client)
+                continue
+            if not data[8] and client in sess.needs_key:
+                continue
+            sess.needs_key.discard(client)
+            self._frame_writers[client] = asyncio.create_task(self._send_frame(client, raw))
+
     async def _broadcast_to_subscribers(self, sess: AgentSession, payload: dict[str, Any]) -> None:
         subs = list(sess.subscribers.keys())
         if not subs:
@@ -579,9 +616,10 @@ class RealtimeHub:
                 self._frame_writers[c] = asyncio.create_task(self._send_frame(c, raw))
 
     @staticmethod
-    async def _send_frame(client: WebSocket, raw: str) -> None:
+    async def _send_frame(client: WebSocket, raw: str | bytes) -> None:
         try:
-            await asyncio.wait_for(client.send_text(raw), timeout=8)
+            send = client.send_bytes if isinstance(raw, bytes) else client.send_text
+            await asyncio.wait_for(send(raw), timeout=8)
         except Exception:
             try:
                 await client.close(code=1013)

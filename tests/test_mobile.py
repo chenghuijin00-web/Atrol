@@ -16,6 +16,14 @@ from PIL import Image
 
 
 async def serve_agent(url, token, index, events, ready):
+    sample = None
+    if os.getenv("TEST_VIDEO") and not index:
+        from agent.video import ffmpeg_path
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg_path(), "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=1280x800",
+            "-frames:v", "1", "-c:v", "libx264", "-f", "h264", "pipe:1", stdout=asyncio.subprocess.PIPE)
+        sample, _ = await proc.communicate()
+        assert sample and proc.returncode == 0
     image = io.BytesIO()
     Image.new("RGB", (1280, 800), ["#263a55", "#4d3950"][index]).save(image, "WEBP")
     data = base64.b64encode(image.getvalue()).decode()
@@ -30,16 +38,21 @@ async def serve_agent(url, token, index, events, ready):
         await send("apps.list",apps=[dict(id=str(i),name=n,running=i<2,window="w"+str(i) if i<2 else "") for i,n in enumerate(names)])
         ready.set()
         streaming = False
+        heartbeat = time.monotonic()
         display = 1
         while True:
             try:
                 m = json.loads(await asyncio.wait_for(ws.recv(),1))
             except TimeoutError:
                 m = {}
+            if time.monotonic() - heartbeat > 8:
+                heartbeat = time.monotonic()
+                await send("agent.heartbeat", ts=time.time(), displays=displays, displays_changed=False)
             kind = m.get("type")
             if kind == "screen.start":
                 streaming = True
                 display = m["display_id"]
+                video = sample and display == 1 and m["streams"][0].get("codec") == "h264"
             if kind == "screen.stop":
                 streaming = False
             if kind in ("apps.open","apps.close","input.text","task.start","task.confirm_reply","task.abort","danmaku.show","watchers.update"):
@@ -50,7 +63,9 @@ async def serve_agent(url, token, index, events, ready):
                 await send("task.done",task_id=m["task_id"],status="aborted",message="已停止模拟任务")
             if kind == "apps.open":
                 await send("apps.result",app_id=m["app_id"],message="已切到 "+names[int(m["app_id"])])
-            if streaming:
+            if streaming and video:
+                await ws.send(bytes.fromhex("00000001 0500 0320 01") + sample)
+            elif streaming:
                 await send("screen.frame",display_id=display,width=1280,height=800,data=data,mime="image/webp")
 
 

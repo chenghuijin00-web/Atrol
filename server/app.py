@@ -7,6 +7,7 @@ r"""Freefall Remote 中心服务端 HTTP API 与 WebSocket 路由入口。
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import zipfile
@@ -245,6 +246,7 @@ def create_app(settings: ServerSettings | None = None) -> Starlette:
             "agent/input_ctrl.py",
             "agent/main.py",
             "agent/screen.py",
+            "agent/video.py",
             "agent/win_input.py",
         ]
         if not all((root / name).is_file() for name in files):
@@ -503,8 +505,13 @@ def create_app(settings: ServerSettings | None = None) -> Starlette:
         await websocket.send_json({"type": "server.welcome", "device_id": dev.id, "device_name": dev.name})
         try:
             while True:
-                msg = await websocket.receive_json()
-                await hub.handle_agent_message(sess, msg)
+                packet = await websocket.receive()
+                if packet["type"] == "websocket.disconnect":
+                    break
+                if packet.get("bytes") is not None:
+                    await hub.handle_video(sess, packet["bytes"])
+                else:
+                    await hub.handle_agent_message(sess, json.loads(packet["text"]))
         except WebSocketDisconnect:
             pass
         finally:

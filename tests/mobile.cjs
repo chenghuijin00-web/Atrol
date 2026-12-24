@@ -36,6 +36,12 @@ async function run() {
     await page.locator('.auth-input').last().fill('Demo-pass-123')
     await page.locator('.auth-submit').click()
     await button('T3 Code').waitFor()
+    if (process.env.TEST_VIDEO) {
+      await page.waitForFunction(() => {
+        const canvas = document.querySelector('canvas.screen-img')
+        return canvas?.width === 1280 && canvas.getContext('2d').getImageData(10, 10, 1, 1).data[2] > 200
+      })
+    }
     await check('mobile')
     const cdp = await page.context().newCDPSession(page)
     const points = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
@@ -62,7 +68,7 @@ async function run() {
     const zoomedSize = await page.locator('.viewport').evaluate(el => ({
       w: el.clientWidth,
       h: Math.round(el.getBoundingClientRect().height),
-      imgW: el.querySelector('img').clientWidth,
+      imgW: el.querySelector('.screen-img').clientWidth,
       sl: el.scrollLeft,
     }))
     assert.ok(zoomedSize.imgW > zoomedSize.w * 1.5, 'pinch should zoom image: ' + JSON.stringify(zoomedSize))
@@ -156,7 +162,7 @@ async function run() {
     await button('T3 Code').waitFor({timeout:10000})
     for (const factor of [2, 3, 1]) {
       await button('切换画面放大倍数').click()
-      const sizes = await page.locator('.viewport').evaluate(el => [el.clientWidth, el.querySelector('img').clientWidth])
+      const sizes = await page.locator('.viewport').evaluate(el => [el.clientWidth, el.querySelector('.screen-img').clientWidth])
       assert.ok(Math.abs(sizes[0]*factor - sizes[1]) < 3, JSON.stringify(sizes))
     }
     await page.locator('[aria-label=操作指令]').fill('打开ChatGPT')

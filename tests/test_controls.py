@@ -28,6 +28,9 @@ class Socket:
     async def send_json(self, payload):
         self.messages.append(payload)
 
+    async def send_bytes(self, data):
+        self.messages.append(data)
+
     async def send_text(self, text):
         self.messages.append(json.loads(text))
 
@@ -59,7 +62,7 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             r = await c.get("/api/devices/agent.zip")
             with ZipFile(BytesIO(r.content)) as archive:
                 names = archive.namelist()
-                assert len(names) == 15 and "Atrol-Agent/agent/guarded_cli.py" in names
+                assert len(names) == 16 and "Atrol-Agent/agent/video.py" in names and "Atrol-Agent/agent/guarded_cli.py" in names
                 assert "Atrol-Agent/agent/displays.py" in names and "Atrol-Agent/agent/win_input.py" in names
                 assert "Atrol-Agent/requirements-agent.txt" in names
                 assert all(n.startswith("Atrol-Agent/") and "/data/" not in n for n in names)
@@ -80,7 +83,31 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         assert [f["data"] for f in self.client.messages] == ["1"]
         assert [f["data"] for f in b.messages] == ["2"]
         await self.hub.unregister_client(1,b)
-        assert self.agent.messages[-1]["streams"] == [{"display_id":1,"quality":"standard"}]
+        assert self.agent.messages[-1]["streams"] == [{"display_id":1,"quality":"standard","codec":"webp"}]
+
+    async def test_video_subscription(self):
+        subscribe = dict(type="screen.subscribe", device_id="dev", display_id=1)
+        await self.hub.handle_client_message(1, self.client, dict(subscribe, codec="h264"))
+        assert self.agent.messages[-1]["streams"][0]["codec"] == "h264"
+        header = bytes.fromhex("00000001 0500 0320")
+        key, delta = header + b"\x01idr", header + b"\x00delta"
+        await self.hub.handle_video(self.sess, delta)
+        await self.hub.handle_video(self.sess, key)
+        await self.hub.handle_video(self.sess, delta)  # writer busy
+        await asyncio.gather(*self.hub._frame_writers.values())
+        await self.hub.handle_video(self.sess, delta)
+        assert self.client in self.sess.needs_key
+        assert self.client.messages == [b"dev\n" + key]
+        legacy = Socket()
+        await self.hub.handle_client_message(1, legacy, subscribe)
+        assert self.agent.messages[-1]["streams"][0]["codec"] == "webp"
+        await self.hub.handle_video(self.sess, key)
+        await asyncio.gather(*self.hub._frame_writers.values())
+        assert not legacy.messages
+        await self.hub.unregister_client(1, legacy)
+        assert self.agent.messages[-1]["streams"][0]["codec"] == "h264"
+        await self.hub.unregister_client(1, self.client)
+        assert not self.sess.video_clients and not self.sess.needs_key
 
     async def test_stale_session_and_device(self):
         self.sess.apps = [dict(id="t3")]

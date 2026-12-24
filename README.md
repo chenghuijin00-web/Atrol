@@ -2,6 +2,14 @@
 
 **Atrol** 是一款自托管的 Windows 远程控屏、多电脑统一管理与桌面协作控制台。手机或任意浏览器打开网页即可低延迟控屏、一键切换常用 AI/开发应用、创建限时访客分享链接，并支持访客弹幕与主机右下角实时观看人数提示。
 
+## 低延迟主屏
+
+主控台通过 HTTPS 或 localhost 打开时，支持 WebCodecs 的浏览器会请求 H.264。Windows Agent 按需启动 FFmpeg，使用 DXGI 采集主屏，依次尝试 Intel Quick Sync、NVIDIA NVENC、AMD AMF。Intel 路径使用 GPU 缩放，另外两条路径使用 CPU 缩放。视频通过现有 WebSocket 二进制传输。最后一位观看者退出后，Agent 结束编码进程。
+
+省流、标准、高清的目标分别为 960 宽 15 FPS、1280 宽 30 FPS、1600 宽 30 FPS。副屏、访客分享、缺少编码器或浏览器解码失败时自动使用 WebP。同一显示器有多个观看者时共享一路画面，只要有人需要 WebP，该屏就使用 WebP。
+
+Windows x64 安装 requirements-agent.txt 会一并安装 imageio-ffmpeg。已有环境可单独执行 `python -m pip install imageio-ffmpeg==0.6.0`，或把环境变量 `ATROL_FFMPEG` 指向支持 ddagrab 和硬件编码的 ffmpeg.exe。更新后重启服务端和 Agent，再刷新网页。Agent 日志中的 `[Agent] DXGI h264_qsv standard` 表示已启动标准档 Intel 硬编码。
+
 ## 核心特性
 
 - **多电脑统一管理**：一台中心机托管所有设备，支持 6 位配对码一键接入多台 Windows 电脑，点击顶部设备胶囊秒切设备与主/副显示器。

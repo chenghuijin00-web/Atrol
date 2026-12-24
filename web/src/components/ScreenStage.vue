@@ -139,7 +139,14 @@
             @contextmenu.prevent="onScreenClick($event, 'right_click')"
             @wheel="onScreenWheel"
           >
+            <canvas
+              v-if="frameSrc === 'h264'"
+              ref="imgRef"
+              class="screen-img"
+              @click="onScreenClick($event, pointerMode)"
+            />
             <img
+              v-else
               ref="imgRef"
               :src="frameSrc"
               class="screen-img"
@@ -472,7 +479,20 @@ const emit = defineEmits<{
 
 const viewportWrapRef = ref<HTMLDivElement | null>(null)
 const viewport = ref<HTMLDivElement | null>(null)
-const imgRef = ref<HTMLImageElement | null>(null)
+const imgRef = ref<HTMLImageElement | HTMLCanvasElement | null>(null)
+function drawVideo(frame: VideoFrame) {
+  const canvas = imgRef.value
+  if (!(canvas instanceof HTMLCanvasElement)) return
+  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+    canvas.width = frame.displayWidth
+    canvas.height = frame.displayHeight
+    updateAspectRatio(props.frameMeta?.srcWidth, props.frameMeta?.srcHeight)
+  }
+  const context = canvas.getContext('2d', { alpha: false })
+  if (!context) throw new Error('Canvas unavailable')
+  context.drawImage(frame, 0, 0)
+}
+defineExpose({ drawVideo })
 const {
   zoom,
   zoomLabel,

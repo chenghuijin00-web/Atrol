@@ -27,6 +27,7 @@ from .config_store import AgentCredential, load_credential, save_credential
 from .danmaku import DanmakuOverlay
 from .freefall_runner import FreefallTaskRunner
 from .input_ctrl import handle_keyboard, handle_mouse, handle_text
+from .video import stream_video
 from .screen import QUALITY_PRESETS, ScreenStreamer, get_displays_payload
 
 AGENT_VERSION = "0.3.0"
@@ -79,7 +80,8 @@ class AgentDaemon:
 
     def __init__(self, cred: AgentCredential):
         self._cred = cred
-        self._streams: dict[int, tuple[str, ScreenStreamer]] = {}
+        self._streams: dict[int, tuple[str, bool]] = {}
+        self._stream_changed = asyncio.Event()
         self._ws: Any = None
         self._revoked = False
         self._apps = AppShelf()
@@ -113,6 +115,7 @@ class AgentDaemon:
                 print(f"[Agent] 正在连接 {self._cred.server_url} （设备：{self._cred.device_name}）...")
                 async with websockets.connect(
                     ws_url,
+                    compression=None,
                     max_size=8 * 1024 * 1024,
                     additional_headers={"Authorization": f"Bearer {self._cred.device_token}"},
                     ping_interval=20,
@@ -187,38 +190,57 @@ class AgentDaemon:
                 pass
 
     async def _stream_loop(self) -> None:
-        index = 0
+        tasks = {}
+        try:
+            while True:
+                await self._stream_changed.wait()
+                self._stream_changed.clear()
+                wanted = self._streams
+                stopping = []
+                for did, (settings, task) in list(tasks.items()):
+                    if wanted.get(did) != settings or task.done():
+                        task.cancel()
+                        stopping.append(task)
+                        del tasks[did]
+                await asyncio.gather(*stopping, return_exceptions=True)
+                for did, settings in wanted.items():
+                    if did not in tasks:
+                        tasks[did] = settings, asyncio.create_task(self._stream_display(did, *settings))
+        finally:
+            for _, task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*(task for _, task in tasks.values()), return_exceptions=True)
+
+    async def _stream_display(self, disp, quality, video):
+        if video and self._ws:
+            try:
+                await stream_video(disp, quality, self._ws.send)
+            except Exception as exc:
+                print(f"[Agent] DXGI fallback: {type(exc).__name__}")
+        streamer = ScreenStreamer()
+        preset = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["standard"])
         while True:
-            streams = self._streams
-            if not streams or self._ws is None:
-                await asyncio.sleep(0.2)
-                continue
-            # Round-robin bounds total capture work even with several watchers.
-            disp = list(streams)[index % len(streams)]
-            index += 1
-            quality, streamer = streams[disp]
-            preset = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["standard"])
             t0 = time.perf_counter()
             try:
                 frame = await asyncio.to_thread(streamer.capture_frame, disp, quality)
-                if frame is not None and streams is self._streams:
+                if frame is not None:
                     await self._send_json(frame)
             except Exception:
-                # 抓屏失败通常发生在系统锁屏或 UAC 桌面切换时，短暂降频等待恢复
                 await asyncio.sleep(1.0)
                 continue
-            elapsed = time.perf_counter() - t0
-            await asyncio.sleep(max(0.03, (1.0 / preset.fps) - elapsed))
+            await asyncio.sleep(max(0.03, 1 / preset.fps - (time.perf_counter() - t0)))
 
     async def _on_message(self, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
         if mtype == "screen.start":
             self._streams = {
-                int(item.get("display_id") or 1): (str(item.get("quality") or "standard"), ScreenStreamer())
+                int(item.get("display_id") or 1): (str(item.get("quality") or "standard"), item.get("codec") == "h264")
                 for item in msg.get("streams") or [msg]
             }
+            self._stream_changed.set()
         elif mtype == "screen.stop":
             self._streams = {}
+            self._stream_changed.set()
         elif mtype == "task.received":
             self._results.pop(msg.get("task_id"), None)
         elif mtype in ("apps.open", "apps.close"):

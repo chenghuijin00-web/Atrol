@@ -1,4 +1,5 @@
 """用合成色块验证 Windows 抓屏缓冲区，不读取真实桌面。"""
+import asyncio
 import base64
 import io
 import sys
@@ -11,6 +12,35 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent.screen import ScreenStreamer
+from agent.video import access_units, stream_video
+
+
+class VideoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_split_access_units(self):
+        aud = bytes.fromhex("00000001 0910")
+        first = aud + bytes.fromhex("000001 67 640020 000001 65 01")
+        second = aud + bytes.fromhex("000001 41 02")
+        reader = asyncio.StreamReader()
+        units = access_units(reader)
+        read = asyncio.create_task(anext(units))
+        reader.feed_data(first + aud[:3])
+        await asyncio.sleep(0)
+        self.assertFalse(read.done())
+        reader.feed_data(second[3:] + aud)
+        self.assertEqual(await read, first)
+        self.assertEqual(await anext(units), second)
+        await units.aclose()
+
+    async def test_secondary_and_missing_encoder_fall_back(self):
+        displays = [SimpleNamespace(display_id=1, is_main=True), SimpleNamespace(display_id=2, is_main=False)]
+        with patch("agent.video.list_displays", return_value=displays), \
+                patch("agent.video.ffmpeg_path", return_value=None) as lookup, \
+                patch("asyncio.create_subprocess_exec") as start:
+            await stream_video(2, "standard", None)
+            lookup.assert_not_called()
+            await stream_video(1, "standard", None)
+            lookup.assert_called_once()
+            start.assert_not_called()
 
 
 class ScreenTests(unittest.TestCase):

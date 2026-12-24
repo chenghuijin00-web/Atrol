@@ -52,6 +52,7 @@
     <main class="main-grid">
       <div class="col-screen" :class="{ 'mob-hide': mobileTab !== 'control' }">
         <ScreenStage
+          ref="screenStage"
           :key="activeDeviceId + ':' + activeDisplayId"
           :device="activeDevice"
           :devices="devices"
@@ -173,6 +174,7 @@ import AuthView from './components/AuthView.vue'
 import DevicePanel from './components/DevicePanel.vue'
 import MobileAccessPopover from './components/MobileAccessPopover.vue'
 import ModelPanel from './components/ModelPanel.vue'
+import { ScreenVideo, videoPacket } from './utils/screenVideo'
 import ScreenStage from './components/ScreenStage.vue'
 import { currentTheme, toggleTheme } from './utils/theme'
 
@@ -197,6 +199,16 @@ const toastText = ref('')
 
 let tasksVersion = 0
 let lastFrameAt = 0
+const screenStage = ref<InstanceType<typeof ScreenStage> | null>(null)
+const video = new ScreenVideo(async frame => {
+  frameSrc.value = 'h264'
+  lastFrameAt = Date.now()
+  await nextTick()
+  if (frameSrc.value === 'h264') screenStage.value?.drawVideo(frame)
+}, () => {
+  if (wsConnected.value && needsScreen()) subscribeActiveScreen()
+})
+watch(frameSrc, src => { if (!src) video.close() }, { flush: 'sync' })
 let lastPong = 0
 let watchTimer = 0
 const phone = window.matchMedia('(max-width: 860px), (pointer: coarse) and (max-height: 500px) and (max-width: 1024px)')
@@ -292,6 +304,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  video.close()
   window.clearInterval(watchTimer)
   document.removeEventListener('visibilitychange', syncVisibility)
   phone.removeEventListener('change', syncVisibility)
@@ -383,6 +396,7 @@ function checkConnection() {
 function connectWs() {
   closeWs()
   const socket = new WebSocket(buildClientWsUrl())
+  socket.binaryType = 'arraybuffer'
   ws = socket
   socket.onopen = () => {
     if (socket !== ws || !user.value) return
@@ -394,6 +408,14 @@ function connectWs() {
   socket.onmessage = (ev) => {
     if (socket !== ws) return
     try {
+      if (ev.data instanceof ArrayBuffer) {
+        const packet = videoPacket(ev.data)
+        if (!packet || !video.enabled || !needsScreen() || packet.device !== activeDeviceId.value ||
+            packet.display !== activeDisplayId.value || activeDevice.value?.status === 'offline') return
+        if (packet.key) frameMeta.value = { srcWidth: packet.srcWidth, srcHeight: packet.srcHeight }
+        video.push(packet.key, packet.data)
+        return
+      }
       handleWsMessage(JSON.parse(ev.data))
     } catch {
       // 忽略异常帧
@@ -455,6 +477,7 @@ function sendWs(payload: Record<string, unknown>) {
 }
 
 function subscribeActiveScreen() {
+  video.close()
   const dev = activeDevice.value
   if (!wsConnected.value || !needsScreen() || !dev || dev.status === 'offline') {
     frameSrc.value = ''
@@ -464,6 +487,7 @@ function subscribeActiveScreen() {
   lastFrameAt = Date.now()
   sendWs({
     type: 'screen.subscribe',
+    codec: video.enabled ? 'h264' : 'webp',
     device_id: dev.id,
     display_id: activeDisplayId.value,
     quality: activeQuality.value,
@@ -507,6 +531,7 @@ function handleWsMessage(msg: Record<string, unknown>) {
     if (!needsScreen() || msg.device_id !== activeDeviceId.value || activeDevice.value?.status === 'offline') return
     if (Number(msg.display_id) !== activeDisplayId.value) return
     lastFrameAt = Date.now()
+    video.close()
     const mime = String(msg.mime || 'image/webp')
     frameSrc.value = `data:${mime};base64,${String(msg.data || '')}`
     frameMeta.value = {
