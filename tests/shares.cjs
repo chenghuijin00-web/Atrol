@@ -53,8 +53,15 @@ async function run() {
       await guest.locator('.stage-wrap.is-fullscreen').waitFor()
       const gFs = await guest.locator('.stage-wrap.is-fullscreen').boundingBox()
       assert.ok(gFs && gFs.width >= 388 && gFs.height >= 840, 'guest fullscreen: ' + JSON.stringify(gFs))
+      const portraitFrame = await guest.locator('.picture img').boundingBox()
+      assert.ok(portraitFrame.width >= 388 && portraitFrame.height > 600, JSON.stringify(portraitFrame))
+      await guest.setViewportSize({ width: 844, height: 390 })
+      await guest.waitForSelector('.screen-plane:not(.rotated)')
+      const landscapeFrame = await guest.locator('.picture img').boundingBox()
+      assert.ok(landscapeFrame.width > 600 && landscapeFrame.height >= 388, JSON.stringify(landscapeFrame))
       await guest.getByRole('button', { name: '退出全屏', exact: true }).click()
       await guest.waitForFunction(() => !document.querySelector('.stage-wrap.is-fullscreen'))
+      await guest.setViewportSize({ width: 390, height: 844 })
       if (control) {
         await guest.getByRole('button',{name:'弹幕',exact:true}).click()
       }

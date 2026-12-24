@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import FullscreenButton from './FullscreenButton.vue'
 import TouchPad from './TouchPad.vue'
 import { useScreenViewport } from '../composables/useScreenViewport'
 import { offsetPointer, type PadAction } from '../utils/touchpad'
@@ -33,6 +34,8 @@ const {
   zoomLabel,
   zoomBadgeText,
   isFullscreen,
+  rotated,
+  imagePoint,
   isPinching,
   viewportStyle,
   frameBoxStyle,
@@ -222,8 +225,7 @@ function togglePointerMode(mode: PadAction) {
 function point(event: MouseEvent, action: PadAction) {
   if (!canInput.value || shouldIgnoreClick(event)) return
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const x = (event.clientX - box.left) / box.width
-  const y = (event.clientY - box.top) / box.height
+  const { x, y } = imagePoint(box, event.clientX, event.clientY)
   if (x >= 0 && x < 1 && y >= 0 && y < 1) {
     cursor.value = { x, y }
     ripple.value = { x: x * 100, y: y * 100 }
@@ -246,9 +248,10 @@ function onWheel(ev: WheelEvent) {
   lastWheelAt = now
   const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
   if (box.width <= 0 || box.height <= 0) return
+  const pos = imagePoint(box, ev.clientX, ev.clientY)
   cursor.value = {
-    x: Math.max(0, Math.min(0.999, (ev.clientX - box.left) / box.width)),
-    y: Math.max(0, Math.min(0.999, (ev.clientY - box.top) / box.height)),
+    x: Math.max(0, Math.min(0.999, pos.x)),
+    y: Math.max(0, Math.min(0.999, pos.y)),
   }
   if (ev.deltaY) mouse('scroll', ev.deltaY > 0 ? -3 : 3)
 }
@@ -376,135 +379,139 @@ function sendDanmaku() {
       <section class="guest-stage panel-surface">
         <!-- 深黑屏幕画布（支持全屏与双指缩放拖放） -->
         <div ref="stageWrapRef" class="stage-wrap" :class="{ 'is-fullscreen': isFullscreen }">
-          <!-- 全屏悬浮控制条 -->
-          <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
-            <span class="fs-title-tag">
-              <span class="dot online"></span>
-              <span>{{ name }}</span>
-            </span>
-            <button
-              v-if="frame"
-              type="button"
-              class="fs-hud-btn"
-              :class="{ on: zoom > 1 }"
-              aria-label="全屏切换放大倍数"
-              @click="cycleZoom"
-            >
-              {{ zoomBadgeText }}
-            </button>
-            <button
-              v-if="frame && zoom > 1"
-              type="button"
-              class="fs-hud-btn"
-              @click="resetZoom"
-            >
-              还原
-            </button>
-            <button
-              v-if="canInput"
-              type="button"
-              class="fs-hud-btn"
-              :class="{ on: pad }"
-              @click="pad = !pad; if (pad) fsDanmakuOpen = false"
-            >
-              触控板
-            </button>
-            <button
-              v-if="canDanmaku"
-              type="button"
-              class="fs-hud-btn"
-              :class="{ on: fsDanmakuOpen }"
-              @click="fsDanmakuOpen = !fsDanmakuOpen; if (fsDanmakuOpen) pad = false"
-            >
-              发弹幕
-            </button>
-            <button
-              type="button"
-              class="fs-hud-btn fs-exit"
-              aria-label="退出全屏"
-              @click="exitFullscreen"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
-              </svg>
-              <span>退出全屏</span>
-            </button>
-          </div>
-
-          <div
-            ref="viewportRef"
-            class="stage"
-            :class="{ magnified: zoom > 1, pinching: isPinching, waiting: !frame }"
-            :style="viewportStyle"
-          >
-            <div
-              v-if="frame"
-              class="picture"
-              :style="frameBoxStyle"
-              @wheel="onWheel"
-            >
-              <img
-                ref="imgRef"
-                :src="frame"
-                alt="共享屏幕"
-                draggable="false"
-                :class="{ control }"
-                @load="updateAspectRatio(width, height)"
-                @click="point($event, pointerMode)"
-                @contextmenu.prevent="point($event, 'right_click')"
-              />
-              <svg
-                v-if="canInput && pad"
-                class="pad-pointer"
-                :style="{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }"
-                width="21"
-                height="26"
-                viewBox="0 0 21 26"
-                aria-hidden="true"
+          <div class="screen-plane" :class="{ rotated }">
+            <!-- 全屏悬浮控制条 -->
+            <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
+              <span class="fs-title-tag">
+                <span class="dot online"></span>
+                <span>{{ name }}</span>
+              </span>
+              <button
+                v-if="frame"
+                type="button"
+                class="fs-hud-btn"
+                :class="{ on: zoom > 1 }"
+                aria-label="全屏切换放大倍数"
+                @click="cycleZoom"
               >
-                <path d="M1 1L19 14H11L15 23L11 25L7 16L1 22Z" fill="#151518" stroke="white" stroke-width="1.7" stroke-linejoin="round" />
-              </svg>
-              <span
-                v-if="ripple"
-                class="tap-ripple"
-                :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
-              ></span>
-            </div>
-
-            <div v-else class="stage-waiting" role="status">
-              <div class="wait-ring" aria-hidden="true"></div>
-              <div class="wait-title">等待屏幕画面…</div>
-              <div class="wait-sub">连接已建立，正在接收实时帧</div>
-            </div>
-          </div>
-
-          <!-- 全屏内嵌悬浮弹幕输入条 -->
-          <div v-if="isFullscreen && fsDanmakuOpen && canDanmaku" class="fs-float-drawer">
-            <div class="fs-danmaku-row">
-              <input
-                v-model="danmakuDraft"
-                maxlength="80"
-                autocomplete="off"
-                class="fs-danmaku-input"
-                placeholder="发送弹幕到对方右下角…"
-                aria-label="全屏弹幕内容"
-                @keydown.enter.prevent="!$event.isComposing && sendDanmaku()"
-              />
+                {{ zoomBadgeText }}
+              </button>
+              <button
+                v-if="frame && zoom > 1"
+                type="button"
+                class="fs-hud-btn"
+                @click="resetZoom"
+              >
+                还原
+              </button>
+              <button
+                v-if="canInput"
+                type="button"
+                class="fs-hud-btn"
+                :class="{ on: pad }"
+                @click="pad = !pad; if (pad) fsDanmakuOpen = false"
+              >
+                触控板
+              </button>
+              <button
+                v-if="canDanmaku"
+                type="button"
+                class="fs-hud-btn"
+                :class="{ on: fsDanmakuOpen }"
+                @click="fsDanmakuOpen = !fsDanmakuOpen; if (fsDanmakuOpen) pad = false"
+              >
+                发弹幕
+              </button>
               <button
                 type="button"
-                class="btn-primary fs-danmaku-send"
-                :disabled="!danmakuDraft.trim()"
-                @click="sendDanmaku"
+                class="fs-hud-btn fs-exit"
+                aria-label="退出全屏"
+                @click="exitFullscreen"
               >
-                发送
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+                </svg>
+                <span>退出全屏</span>
               </button>
             </div>
-            <div v-if="danmakuHint" class="fs-danmaku-hint" :class="{ err: danmakuHintErr }">{{ danmakuHint }}</div>
-          </div>
 
-          <!-- 全屏内嵌悬浮触控板 -->
-          <div v-if="isFullscreen && canInput && pad" class="fs-float-drawer">
-            <TouchPad @move="move" @press="mouse" @scroll="mouse('scroll', $event)" />
+            <div
+              ref="viewportRef"
+              class="stage"
+              :class="{ magnified: zoom > 1, pinching: isPinching, waiting: !frame }"
+              :style="viewportStyle"
+            >
+              <div
+                v-if="frame"
+                class="picture"
+                :style="frameBoxStyle"
+                @wheel="onWheel"
+              >
+                <img
+                  ref="imgRef"
+                  :src="frame"
+                  alt="共享屏幕"
+                  draggable="false"
+                  :class="{ control }"
+                  @load="updateAspectRatio(width, height)"
+                  @click="point($event, pointerMode)"
+                  @contextmenu.prevent="point($event, 'right_click')"
+                />
+                <FullscreenButton v-if="!isFullscreen && zoom <= 1" @open="toggleFullscreen" />
+                <svg
+                  v-if="canInput && pad"
+                  class="pad-pointer"
+                  :style="{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }"
+                  width="21"
+                  height="26"
+                  viewBox="0 0 21 26"
+                  aria-hidden="true"
+                >
+                  <path d="M1 1L19 14H11L15 23L11 25L7 16L1 22Z" fill="#151518" stroke="white" stroke-width="1.7" stroke-linejoin="round" />
+                </svg>
+                <span
+                  v-if="ripple"
+                  class="tap-ripple"
+                  :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
+                ></span>
+              </div>
+
+              <div v-else class="stage-waiting" role="status">
+                <div class="wait-ring" aria-hidden="true"></div>
+                <div class="wait-title">等待屏幕画面…</div>
+                <div class="wait-sub">连接已建立，正在接收实时帧</div>
+              </div>
+            </div>
+
+            <!-- 全屏内嵌悬浮弹幕输入条 -->
+            <div v-if="isFullscreen && fsDanmakuOpen && canDanmaku" class="fs-float-drawer">
+              <div class="fs-danmaku-row">
+                <input
+                  v-model="danmakuDraft"
+                  maxlength="80"
+                  autocomplete="off"
+                  class="fs-danmaku-input"
+                  placeholder="发送弹幕到对方右下角…"
+                  aria-label="全屏弹幕内容"
+                  @keydown.enter.prevent="!$event.isComposing && sendDanmaku()"
+                />
+                <button
+                  type="button"
+                  class="btn-primary fs-danmaku-send"
+                  :disabled="!danmakuDraft.trim()"
+                  @click="sendDanmaku"
+                >
+                  发送
+                </button>
+              </div>
+              <div v-if="danmakuHint" class="fs-danmaku-hint" :class="{ err: danmakuHintErr }">{{ danmakuHint }}</div>
+            </div>
+
+            <!-- 全屏内嵌悬浮触控板 -->
+            <div v-if="isFullscreen && canInput && pad" class="fs-float-drawer">
+              <TouchPad :rotated="rotated" @move="move" @press="mouse" @scroll="mouse('scroll', $event)" />
+            </div>
+            <FullscreenButton v-if="frame && !isFullscreen && zoom > 1" @open="toggleFullscreen" />
           </div>
         </div>
 
@@ -520,12 +527,6 @@ function sendDanmaku() {
             </button>
             <button type="button" class="meta-btn" aria-label="切换画面放大倍数" :aria-pressed="zoom > 1" @click="cycleZoom">
               {{ zoomLabel }}
-            </button>
-            <button type="button" class="meta-btn" aria-label="全屏播放" :aria-pressed="isFullscreen" @click="toggleFullscreen">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-              </svg>
-              <span>全屏</span>
             </button>
             <template v-if="canInput">
               <button type="button" class="meta-btn" :class="{ active: pointerMode === 'double' }" @click="togglePointerMode('double')">
@@ -966,6 +967,7 @@ function sendDanmaku() {
   position: fixed;
   inset: 0;
   z-index: 85;
+  overflow: hidden;
   padding: 0;
   width: 100vw;
   height: 100dvh;
@@ -985,21 +987,21 @@ function sendDanmaku() {
 }
 
 .stage-wrap.is-fullscreen .stage:not(.magnified) .picture {
-  max-width: 100vw;
-  max-height: 100dvh;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .stage-wrap.is-fullscreen .stage:not(.magnified) .picture img {
   width: 100%;
   height: 100%;
-  max-width: 100vw;
-  max-height: 100dvh;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .fs-hud {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  top: max(12px, var(--fs-top));
+  right: max(12px, var(--fs-right));
   z-index: 95;
   display: flex;
   align-items: center;
@@ -1011,7 +1013,7 @@ function sendDanmaku() {
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-width: calc(100% - 24px - var(--fs-left) - var(--fs-right));
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1063,9 +1065,9 @@ function sendDanmaku() {
 
 .fs-float-drawer {
   position: absolute;
-  left: max(12px, env(safe-area-inset-left));
-  right: max(12px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, var(--fs-left));
+  right: max(12px, var(--fs-right));
+  bottom: max(12px, var(--fs-bottom));
   z-index: 94;
   max-width: 520px;
   margin: 0 auto;

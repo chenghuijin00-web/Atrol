@@ -71,128 +71,132 @@
     </div>
     <!-- 主角：Apple Display 风格实时屏幕画布（点击落点 1:1 映射，支持全屏与双指缩放拖放） -->
     <div ref="viewportWrapRef" class="viewport-wrap" :class="{ 'is-fullscreen': isFullscreen }">
-      <!-- 全屏模式悬浮控制胶囊（毛玻璃暗色，避开安全区） -->
-      <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
-        <span v-if="device" class="fs-device-tag">
-          <span class="dot" :class="device.status || 'offline'"></span>
-          <span>{{ device.name }}</span>
-        </span>
-        <button
-          v-if="device && device.displays.length > 1"
-          type="button"
-          class="fs-hud-btn"
-          @click="cycleDisplay"
-        >
-          {{ currentDisplayLabel }}
-        </button>
-        <button
-          v-if="frameSrc"
-          type="button"
-          class="fs-hud-btn"
-          :class="{ on: zoom > 1 }"
-          aria-label="全屏切换放大倍数"
-          @click="cycleZoom"
-        >
-          {{ zoomBadgeText }}
-        </button>
-        <button
-          v-if="frameSrc && zoom > 1"
-          type="button"
-          class="fs-hud-btn"
-          @click="resetZoom"
-        >
-          还原
-        </button>
-        <button
-          v-if="frameSrc && device && device.status !== 'offline'"
-          type="button"
-          class="fs-hud-btn"
-          :class="{ on: padOpen }"
-          @click="padOpen = !padOpen"
-        >
-          触控板
-        </button>
-        <button
-          type="button"
-          class="fs-hud-btn fs-exit"
-          aria-label="退出全屏"
-          @click="exitFullscreen"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
-          </svg>
-          <span>退出全屏</span>
-        </button>
-      </div>
+      <div class="screen-plane" :class="{ rotated }">
+        <!-- 全屏模式悬浮控制胶囊（毛玻璃暗色，避开安全区） -->
+        <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
+          <span v-if="device" class="fs-device-tag">
+            <span class="dot" :class="device.status || 'offline'"></span>
+            <span>{{ device.name }}</span>
+          </span>
+          <button
+            v-if="device && device.displays.length > 1"
+            type="button"
+            class="fs-hud-btn"
+            @click="cycleDisplay"
+          >
+            {{ currentDisplayLabel }}
+          </button>
+          <button
+            v-if="frameSrc"
+            type="button"
+            class="fs-hud-btn"
+            :class="{ on: zoom > 1 }"
+            aria-label="全屏切换放大倍数"
+            @click="cycleZoom"
+          >
+            {{ zoomBadgeText }}
+          </button>
+          <button
+            v-if="frameSrc && zoom > 1"
+            type="button"
+            class="fs-hud-btn"
+            @click="resetZoom"
+          >
+            还原
+          </button>
+          <button
+            v-if="frameSrc && device && device.status !== 'offline'"
+            type="button"
+            class="fs-hud-btn"
+            :class="{ on: padOpen }"
+            @click="padOpen = !padOpen"
+          >
+            触控板
+          </button>
+          <button
+            type="button"
+            class="fs-hud-btn fs-exit"
+            aria-label="退出全屏"
+            @click="exitFullscreen"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+            </svg>
+            <span>退出全屏</span>
+          </button>
+        </div>
 
-      <div
-        ref="viewport"
-        class="viewport"
-        :class="{ magnified: zoom > 1, pinching: isPinching }"
-        :style="viewportStyle"
-      >
         <div
-          v-if="frameSrc"
-          class="screen-frame-box"
-          :style="frameBoxStyle"
-          @contextmenu.prevent="onScreenClick($event, 'right_click')"
-          @wheel="onScreenWheel"
+          ref="viewport"
+          class="viewport"
+          :class="{ magnified: zoom > 1, pinching: isPinching }"
+          :style="viewportStyle"
         >
-          <img
-            ref="imgRef"
-            :src="frameSrc"
-            class="screen-img"
-            alt="远程电脑实时画面"
-            draggable="false"
-            @load="updateAspectRatio(frameMeta?.srcWidth, frameMeta?.srcHeight)"
-            @click="onScreenClick($event, pointerMode)"
-          />
+          <div
+            v-if="frameSrc"
+            class="screen-frame-box"
+            :style="frameBoxStyle"
+            @contextmenu.prevent="onScreenClick($event, 'right_click')"
+            @wheel="onScreenWheel"
+          >
+            <img
+              ref="imgRef"
+              :src="frameSrc"
+              class="screen-img"
+              alt="远程电脑实时画面"
+              draggable="false"
+              @load="updateAspectRatio(frameMeta?.srcWidth, frameMeta?.srcHeight)"
+              @click="onScreenClick($event, pointerMode)"
+            />
+            <FullscreenButton v-if="!isFullscreen && zoom <= 1" @open="toggleFullscreen" />
 
-          <svg v-if="padOpen" class="pad-pointer" width="21" height="26" viewBox="0 0 21 26"
-            :style="{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }" aria-hidden="true">
-            <path d="M1 1L19 14H11L15 23L11 25L7 16L1 22Z" fill="#151518" stroke="white" stroke-width="1.7" stroke-linejoin="round" />
-          </svg>
-          <!-- 点击落点反馈圈（精确锚定在画面盒内） -->
-          <span
-            v-if="ripple"
-            class="tap-ripple"
-            :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
-          ></span>
+            <svg v-if="padOpen" class="pad-pointer" width="21" height="26" viewBox="0 0 21 26"
+              :style="{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }" aria-hidden="true">
+              <path d="M1 1L19 14H11L15 23L11 25L7 16L1 22Z" fill="#151518" stroke="white" stroke-width="1.7" stroke-linejoin="round" />
+            </svg>
+            <!-- 点击落点反馈圈（精确锚定在画面盒内） -->
+            <span
+              v-if="ripple"
+              class="tap-ripple"
+              :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
+            ></span>
+          </div>
+
+          <div v-else class="viewport-empty">
+            <svg class="empty-glyph" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5" />
+              <path d="M8.5 20.5h7M12 17v3.5" />
+            </svg>
+            <div class="empty-title">
+              {{ !device ? '还没有配对电脑' : device.status === 'offline' ? `${device.name} 当前离线` : previewPaused ? '本机预览已暂停' : '正在连接实时画面…' }}
+            </div>
+            <div class="empty-sub">
+              {{
+                !device
+                  ? '生成 6 位配对码并在目标电脑运行一条命令，即可绑定并实时控屏。'
+                  : device.status === 'offline'
+                    ? '在目标电脑运行 start-agent.cmd run 后会自动重连上线。'
+                    : previewPaused ? '节省本机内存，不影响手机连接和远程控制。' : '画面接入后可直接触屏点击、滚轮翻页，或用下方语音/文字驱动 Freefall。'
+              }}
+            </div>
+            <div v-if="previewPaused && device && device.status !== 'offline'" class="empty-actions">
+              <button type="button" class="btn-primary" @click="$emit('toggle-preview')">开启本机预览</button>
+            </div>
+            <div v-else-if="!device || device.status === 'offline'" class="empty-actions">
+              <button v-if="!device" type="button" class="btn-primary" @click="$emit('request-pair')">配对第一台电脑</button>
+              <template v-else>
+                <button type="button" class="btn-outline empty-dark-outline" @click="$emit('open-devices')">切换设备</button>
+                <button type="button" class="btn-primary" @click="$emit('request-pair')">配对新电脑</button>
+              </template>
+            </div>
+          </div>
         </div>
 
-        <div v-else class="viewport-empty">
-          <svg class="empty-glyph" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5" />
-            <path d="M8.5 20.5h7M12 17v3.5" />
-          </svg>
-          <div class="empty-title">
-            {{ !device ? '还没有配对电脑' : device.status === 'offline' ? `${device.name} 当前离线` : previewPaused ? '本机预览已暂停' : '正在连接实时画面…' }}
-          </div>
-          <div class="empty-sub">
-            {{
-              !device
-                ? '生成 6 位配对码并在目标电脑运行一条命令，即可绑定并实时控屏。'
-                : device.status === 'offline'
-                  ? '在目标电脑运行 start-agent.cmd run 后会自动重连上线。'
-                  : previewPaused ? '节省本机内存，不影响手机连接和远程控制。' : '画面接入后可直接触屏点击、滚轮翻页，或用下方语音/文字驱动 Freefall。'
-            }}
-          </div>
-          <div v-if="previewPaused && device && device.status !== 'offline'" class="empty-actions">
-            <button type="button" class="btn-primary" @click="$emit('toggle-preview')">开启本机预览</button>
-          </div>
-          <div v-else-if="!device || device.status === 'offline'" class="empty-actions">
-            <button v-if="!device" type="button" class="btn-primary" @click="$emit('request-pair')">配对第一台电脑</button>
-            <template v-else>
-              <button type="button" class="btn-outline empty-dark-outline" @click="$emit('open-devices')">切换设备</button>
-              <button type="button" class="btn-primary" @click="$emit('request-pair')">配对新电脑</button>
-            </template>
-          </div>
+        <!-- 全屏内嵌悬浮触控板 -->
+        <div v-if="isFullscreen && padOpen && frameSrc && device && device.status !== 'offline'" class="fs-pad-drawer">
+          <TouchPad :rotated="rotated" @move="movePad" @press="sendAtPointer" @scroll="sendAtPointer('scroll', $event)" />
         </div>
-      </div>
-
-      <!-- 全屏内嵌悬浮触控板 -->
-      <div v-if="isFullscreen && padOpen && frameSrc && device && device.status !== 'offline'" class="fs-pad-drawer">
-        <TouchPad @move="movePad" @press="sendAtPointer" @scroll="sendAtPointer('scroll', $event)" />
+        <FullscreenButton v-if="frameSrc && !isFullscreen && zoom > 1" @open="toggleFullscreen" />
       </div>
     </div>
 
@@ -207,12 +211,6 @@
       </button>
       <button type="button" class="vp-mini-btn" aria-label="切换画面放大倍数" :aria-pressed="zoom > 1" @click="cycleZoom">
         {{ zoomLabel }}
-      </button>
-      <button type="button" class="vp-mini-btn fs-trigger" aria-label="全屏播放" :aria-pressed="isFullscreen" @click="toggleFullscreen">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-        </svg>
-        <span>全屏</span>
       </button>
       <span class="vp-badge">{{ zoom > 1 && pointerMode === 'click' ? '拖动画面' : pointerModeLabel }}</span>
       <span v-if="padOpen" class="mono">{{ frameMeta.srcWidth }}×{{ frameMeta.srcHeight }}</span>
@@ -420,6 +418,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppShelf from './AppShelf.vue'
+import FullscreenButton from './FullscreenButton.vue'
 import TouchPad from './TouchPad.vue'
 import { useScreenViewport } from '../composables/useScreenViewport'
 import { offsetPointer, type PadAction } from '../utils/touchpad'
@@ -479,6 +478,8 @@ const {
   zoomLabel,
   zoomBadgeText,
   isFullscreen,
+  rotated,
+  imagePoint,
   isPinching,
   viewportStyle,
   frameBoxStyle,
@@ -681,8 +682,9 @@ function onScreenClick(ev: MouseEvent, action: string) {
   if (!props.device || props.device.status === 'offline' || !imgRef.value) return
   const rect = imgRef.value.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
-  const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
-  const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+  const point = imagePoint(rect, ev.clientX, ev.clientY)
+  const nx = Math.max(0, Math.min(1, point.x))
+  const ny = Math.max(0, Math.min(1, point.y))
   cancelMove()
   cursor.value = { x: nx, y: ny }
   ripple.value = { x: nx * 100, y: ny * 100 }
@@ -704,8 +706,9 @@ function onScreenWheel(ev: WheelEvent) {
   lastWheelAt = now
   const rect = imgRef.value.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return
-  const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
-  const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+  const point = imagePoint(rect, ev.clientX, ev.clientY)
+  const nx = Math.max(0, Math.min(1, point.x))
+  const ny = Math.max(0, Math.min(1, point.y))
   const dy = ev.deltaY === 0 ? 0 : ev.deltaY > 0 ? -3 : 3
   const dx = ev.deltaX === 0 ? 0 : ev.deltaX > 0 ? -2 : 2
   if (dx === 0 && dy === 0) return
@@ -1585,7 +1588,6 @@ async function toggleVoice() {
   .vp-meta { gap: 5px; margin: 8px 10px; }
   .vp-meta .vp-mini-btn, .vp-meta .pad-toggle { min-height: 38px; padding: 0 9px; gap: 4px; }
   .vp-meta .vp-badge { display: none; }
-  .vp-meta .fs-trigger { margin-right: auto; }
 }
 @media (max-width: 355px) {
   .stage-top .apple-seg button { padding: 4px 6px; }
@@ -1617,6 +1619,7 @@ async function toggleVoice() {
   position: fixed;
   inset: 0;
   z-index: 85;
+  overflow: hidden;
   padding: 0;
   width: 100vw;
   height: 100dvh;
@@ -1636,21 +1639,21 @@ async function toggleVoice() {
 }
 
 .viewport-wrap.is-fullscreen .viewport:not(.magnified) .screen-frame-box {
-  max-width: 100vw;
-  max-height: 100dvh;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .viewport-wrap.is-fullscreen .viewport:not(.magnified) .screen-img {
   width: 100%;
   height: 100%;
-  max-width: 100vw;
-  max-height: 100dvh;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .fs-hud {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  top: max(12px, var(--fs-top));
+  right: max(12px, var(--fs-right));
   z-index: 95;
   display: flex;
   align-items: center;
@@ -1662,7 +1665,7 @@ async function toggleVoice() {
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-width: calc(100% - 24px - var(--fs-left) - var(--fs-right));
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1714,9 +1717,9 @@ async function toggleVoice() {
 
 .fs-pad-drawer {
   position: absolute;
-  left: max(12px, env(safe-area-inset-left));
-  right: max(12px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, var(--fs-left));
+  right: max(12px, var(--fs-right));
+  bottom: max(12px, var(--fs-bottom));
   z-index: 94;
   max-width: 520px;
   margin: 0 auto;

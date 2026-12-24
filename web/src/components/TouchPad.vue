@@ -24,6 +24,11 @@
 import { reactive } from 'vue'
 import { PadGesture, type Point, type PadAction } from '../utils/touchpad'
 
+const props = defineProps<{ rotated?: boolean }>()
+function padPoint(e: PointerEvent) {
+  return props.rotated ? { x: e.clientY, y: -e.clientX } : { x: e.clientX, y: e.clientY }
+}
+
 const emit = defineEmits<{
   move: [dx: number, dy: number]
   scroll: [dy: number]
@@ -36,14 +41,14 @@ function down(e: PointerEvent) {
   if (e.button !== 0) return
   const surface = e.currentTarget as HTMLElement
   surface.setPointerCapture(e.pointerId)
-  gesture.down(e.pointerId, { x: e.clientX, y: e.clientY }, e.timeStamp)
+  gesture.down(e.pointerId, padPoint(e), e.timeStamp)
   touches.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
 }
 
 function move(e: PointerEvent) {
   if (!touches.has(e.pointerId)) return
   touches.set(e.pointerId, { x: e.offsetX, y: e.offsetY })
-  const result = gesture.move(e.pointerId, { x: e.clientX, y: e.clientY })
+  const result = gesture.move(e.pointerId, padPoint(e))
   if (result?.action === 'move') emit('move', result.x, result.y)
   if (result?.action === 'scroll') emit('scroll', result.dy)
 }

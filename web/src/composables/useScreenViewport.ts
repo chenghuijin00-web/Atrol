@@ -25,6 +25,29 @@ export function useScreenViewport(options: ScreenViewportOptions) {
 
   const zoom = ref(1)
   const isFullscreen = ref(false)
+  // 竖屏锁定或不支持方向锁的内置浏览器也能横向显示，物理横屏时不再旋转。
+  const portraitPhone = window.matchMedia('(orientation: portrait) and (pointer: coarse), (orientation: portrait) and (max-width: 600px)')
+  const portrait = ref(portraitPhone.matches)
+  const rotated = computed(() => isFullscreen.value && portrait.value)
+  function syncOrientation() {
+    portrait.value = portraitPhone.matches
+  }
+
+  // 将顺时针旋转后的屏幕坐标还原成画面内的坐标。
+  function localPoint(rect: DOMRect, x: number, y: number) {
+    return rotated.value
+      ? { x: y - rect.top, y: rect.right - x }
+      : { x: x - rect.left, y: y - rect.top }
+  }
+
+  function imagePoint(rect: DOMRect, clientX: number, clientY: number) {
+    const point = localPoint(rect, clientX, clientY)
+    return {
+      x: point.x / (rotated.value ? rect.height : rect.width),
+      y: point.y / (rotated.value ? rect.width : rect.height),
+    }
+  }
+
   const isPinching = ref(false)
   const lockedHeight = ref<number | null>(null)
   const imgAspectRatio = ref(16 / 9)
@@ -70,7 +93,7 @@ export function useScreenViewport(options: ScreenViewportOptions) {
       // 全屏 1x 下按原始宽高比贴满视口，同时保证 img 的 boundingBox 严格等于画面区域，点击坐标 100% 精确
       const ar = imgAspectRatio.value > 0 ? imgAspectRatio.value : 16 / 9
       return {
-        width: `min(100vw, calc(100dvh * ${ar.toFixed(6)}))`,
+        width: `min(100%, calc(var(--plane-height) * ${ar.toFixed(6)}))`,
         aspectRatio: `${ar.toFixed(6)}`,
       }
     }
@@ -123,7 +146,8 @@ export function useScreenViewport(options: ScreenViewportOptions) {
   async function enterFullscreen() {
     if (isFullscreen.value) return
     updateAspectRatio()
-    unlockInlineHeight()
+    resetZoom()
+    syncOrientation()
     isFullscreen.value = true
     lockPageScroll(true)
     await nextTick()
@@ -198,6 +222,7 @@ export function useScreenViewport(options: ScreenViewportOptions) {
   }
 
   function onWindowResize() {
+    syncOrientation()
     const w = window.innerWidth
     if (Math.abs(w - lastWindowWidth) > 40) {
       lastWindowWidth = w
@@ -259,18 +284,20 @@ export function useScreenViewport(options: ScreenViewportOptions) {
     if (zoom.value <= 1 && img) {
       const imgRect = img.getBoundingClientRect()
       if (imgRect.width > 0 && imgRect.height > 0) {
+        const point = imagePoint(imgRect, midX, midY)
         return {
-          anchorX: Math.max(0, Math.min(1, (midX - imgRect.left) / imgRect.width)),
-          anchorY: Math.max(0, Math.min(1, (midY - imgRect.top) / imgRect.height)),
+          anchorX: Math.max(0, Math.min(1, point.x)),
+          anchorY: Math.max(0, Math.min(1, point.y)),
         }
       }
     }
     const rect = el.getBoundingClientRect()
+    const point = localPoint(rect, midX, midY)
     const sw = Math.max(1, el.scrollWidth)
     const sh = Math.max(1, el.scrollHeight)
     return {
-      anchorX: Math.max(0, Math.min(1, (el.scrollLeft + (midX - rect.left)) / sw)),
-      anchorY: Math.max(0, Math.min(1, (el.scrollTop + (midY - rect.top)) / sh)),
+      anchorX: Math.max(0, Math.min(1, (el.scrollLeft + point.x) / sw)),
+      anchorY: Math.max(0, Math.min(1, (el.scrollTop + point.y) / sh)),
     }
   }
 
@@ -345,8 +372,9 @@ export function useScreenViewport(options: ScreenViewportOptions) {
           return
         }
         const rect = el.getBoundingClientRect()
-        const targetLeft = el.scrollWidth * anchorX - (curMidX - rect.left)
-        const targetTop = el.scrollHeight * anchorY - (curMidY - rect.top)
+        const point = localPoint(rect, curMidX, curMidY)
+        const targetLeft = el.scrollWidth * anchorX - point.x
+        const targetTop = el.scrollHeight * anchorY - point.y
         el.scrollLeft = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, targetLeft))
         el.scrollTop = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, targetTop))
       })
@@ -453,6 +481,7 @@ export function useScreenViewport(options: ScreenViewportOptions) {
     document.addEventListener('fullscreenchange', onNativeFullscreenChange)
     document.addEventListener('webkitfullscreenchange', onNativeFullscreenChange)
     window.addEventListener('keydown', onGlobalKeyDown)
+    portraitPhone.addEventListener('change', syncOrientation)
     window.addEventListener('resize', onWindowResize)
   })
 
@@ -461,6 +490,7 @@ export function useScreenViewport(options: ScreenViewportOptions) {
     document.removeEventListener('fullscreenchange', onNativeFullscreenChange)
     document.removeEventListener('webkitfullscreenchange', onNativeFullscreenChange)
     window.removeEventListener('keydown', onGlobalKeyDown)
+    portraitPhone.removeEventListener('change', syncOrientation)
     window.removeEventListener('resize', onWindowResize)
     if (isFullscreen.value) {
       lockPageScroll(false)
@@ -472,6 +502,8 @@ export function useScreenViewport(options: ScreenViewportOptions) {
     zoomLabel,
     zoomBadgeText,
     isFullscreen,
+    rotated,
+    imagePoint,
     isPinching,
     viewportStyle,
     frameBoxStyle,

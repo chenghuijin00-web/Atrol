@@ -367,3 +367,33 @@ select:focus-visible {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* 控屏和访客共享同一套全屏坐标系，外层保持原生全屏尺寸。 */
+.screen-plane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.is-fullscreen > .screen-plane {
+  --plane-height: 100dvh;
+  --fs-top: env(safe-area-inset-top, 0px);
+  --fs-bottom: env(safe-area-inset-bottom, 0px);
+  --fs-left: env(safe-area-inset-left, 0px);
+  --fs-right: env(safe-area-inset-right, 0px);
+}
+.is-fullscreen > .screen-plane.rotated {
+  --plane-height: 100vw;
+  --fs-top: env(safe-area-inset-right, 0px);
+  --fs-bottom: env(safe-area-inset-left, 0px);
+  --fs-left: env(safe-area-inset-top, 0px);
+  --fs-right: env(safe-area-inset-bottom, 0px);
+  position: absolute;
+  top: 0;
+  left: 100%;
+  width: 100dvh;
+  height: var(--plane-height);
+  transform-origin: top left;
+  transform: rotate(90deg);
+}
