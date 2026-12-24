@@ -1,0 +1,30 @@
+# Local runtime data, SQLite DB, master key, device credentials, logs & generated bundles
+/data/
+*.sqlite3
+*.db
+*.log
+
+# Python virtualenvs and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Frontend dependencies & build output
+/web/node_modules/
+/web/dist/
+
+# Desktop WebView2 binaries & compiled executables (rebuild with desktop/build.ps1)
+/desktop/runtime/
+*.exe
+*.dll
+*.ico
+*.zip
+
+# Secrets & certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt

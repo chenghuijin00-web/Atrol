@@ -1,0 +1,369 @@
+/* Apple HIG 语义设计令牌：支持经典浅色与纯黑深色外观 */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Apple 经典中性层级表面 */
+  --bg: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-secondary: #f2f2f7;
+  --surface-tertiary: #e5e5ea;
+  --surface-hover: rgba(0, 0, 0, 0.04);
+  --surface-glass: rgba(255, 255, 255, 0.78);
+  --surface-glass-strong: rgba(255, 255, 255, 0.92);
+  --input-bg: #f5f5f7;
+  --input-focus-bg: #ffffff;
+  --stage-canvas: #0c0c0e;
+
+  /* 语义分割线与柔和阴影（Apple 单层阴影克制原则） */
+  --separator: rgba(60, 60, 67, 0.12);
+  --separator-strong: rgba(60, 60, 67, 0.22);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+  --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.14);
+  --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-key: 0 1px 0 rgba(0, 0, 0, 0.12);
+
+  /* 文字层级（全量满足 WCAG AA >= 4.5:1） */
+  --fg: #1d1d1f;
+  --muted: #515154;
+  --dim: #6e6e73;
+
+  /* Apple 语义主题色 */
+  --accent: #0071e3;
+  --accent-hover: #0062c4;
+  --accent-text: #0066cc;
+  --accent-ink-sub: #1c4e80;
+  --accent-dim: rgba(0, 113, 227, 0.1);
+  --accent-ring: rgba(0, 113, 227, 0.26);
+
+  --ok: #34c759;
+  --ok-text: #1b7a34;
+  --ok-dim: rgba(52, 199, 89, 0.13);
+
+  --warn: #ff9500;
+  --warn-text: #9a4600;
+  --warn-dim: rgba(255, 149, 0, 0.13);
+
+  --danger: #d70015;
+  --danger-hover: #b80012;
+  --danger-text: #c9182b;
+  --danger-dim: rgba(255, 59, 48, 0.11);
+
+  /* 控件填充色（用于分段控制器轨道等） */
+  --fill-track: rgba(118, 118, 128, 0.12);
+  --fill-pill: #ffffff;
+
+  /* Apple 连续圆角与排版刻度 */
+  --radius-xl: 20px;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --radius-sm: 9px;
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #000000;
+  --bg-elevated: #1c1c1e;
+  --surface: #1c1c1e;
+  --surface-secondary: #2c2c2e;
+  --surface-tertiary: #3a3a3c;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-glass: rgba(28, 28, 30, 0.78);
+  --surface-glass-strong: rgba(28, 28, 30, 0.94);
+  --input-bg: #2c2c2e;
+  --input-focus-bg: #323236;
+  --stage-canvas: #000000;
+
+  --separator: rgba(255, 255, 255, 0.1);
+  --separator-strong: rgba(255, 255, 255, 0.18);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 10px 30px rgba(0, 0, 0, 0.36);
+  --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.56);
+  --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.42);
+  --shadow-key: 0 1px 0 rgba(0, 0, 0, 0.55);
+
+  --fg: #f5f5f7;
+  --muted: #aeaeb2;
+  --dim: #98989d;
+
+  --accent: #0071e3;
+  --accent-hover: #0060c2;
+  --accent-text: #409cff;
+  --accent-ink-sub: #cbe2ff;
+  --accent-dim: rgba(10, 132, 255, 0.18);
+  --accent-ring: rgba(64, 156, 255, 0.38);
+
+  --ok: #30d158;
+  --ok-text: #32d74b;
+  --ok-dim: rgba(48, 209, 88, 0.16);
+
+  --warn: #ff9f0a;
+  --warn-text: #ffb340;
+  --warn-dim: rgba(255, 159, 10, 0.16);
+
+  --danger: #d70015;
+  --danger-hover: #b80012;
+  --danger-text: #ff6961;
+  --danger-dim: rgba(255, 69, 58, 0.18);
+
+  --fill-track: rgba(118, 118, 128, 0.24);
+  --fill-pill: #48484a;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "tnum" 1;
+  overflow-x: hidden;
+  touch-action: manipulation;
+  transition: background-color 0.2s var(--ease-apple), color 0.2s var(--ease-apple);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (pointer: coarse) {
+  #app :is(input, textarea, select) { font-size: 16px; }
+  #app :is(button, a) { touch-action: manipulation; }
+  html { scroll-padding-block: calc(54px + env(safe-area-inset-top)) calc(80px + env(safe-area-inset-bottom)); }
+}
+
+::selection {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  outline: none;
+}
+
+input,
+select {
+  caret-color: var(--accent);
+  /* 防止 iOS Safari 输入框 < 16px 自动放大页面 */
+  font-size: 16px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+/* 细致的 macOS 风格滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--separator-strong);
+  border-radius: 999px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.dot.online { background: var(--ok); }
+.dot.busy { background: var(--warn); }
+.dot.locked { background: var(--warn); }
+.dot.danger { background: var(--danger); }
+.dot.offline { background: var(--dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  :root[data-theme='light'] {
+    --separator: rgba(0, 0, 0, 0.26);
+    --separator-strong: rgba(0, 0, 0, 0.42);
+  }
+
+  :root[data-theme='dark'] {
+    --separator: rgba(255, 255, 255, 0.24);
+    --separator-strong: rgba(255, 255, 255, 0.4);
+  }
+}
+
+/* Apple 标准按钮体系 */
+.btn-primary {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.16s var(--ease-apple), transform 0.12s var(--ease-apple);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-outline {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  background: var(--surface-secondary);
+  color: var(--fg);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.16s var(--ease-apple), transform 0.12s var(--ease-apple);
+}
+
+.btn-outline:hover:not(:disabled) {
+  background: var(--surface-tertiary);
+}
+
+.btn-outline:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-danger {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.16s var(--ease-apple), transform 0.12s var(--ease-apple);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+
+.btn-danger:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Apple 风格输入框 */
+.field-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--input-bg);
+  border: 1px solid transparent;
+  color: var(--fg);
+  font-size: 16px;
+  transition: background-color 0.16s var(--ease-apple), border-color 0.16s var(--ease-apple), box-shadow 0.16s var(--ease-apple);
+}
+
+.field-input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+.field-input:focus {
+  background: var(--input-focus-bg);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3.5px var(--accent-ring);
+  outline: none;
+}
+
+/* Apple 统一卡片平面（单层阴影，避免粗框套厚影） */
+.panel-surface {
+  background: var(--surface);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+/* Apple 灵动胶囊全局提示 */
+.toast-global {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  background: var(--surface-glass-strong);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid var(--separator);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+  padding: 10px 18px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-popover);
+  max-width: min(calc(100vw - 24px), 440px);
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
