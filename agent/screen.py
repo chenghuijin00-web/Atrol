@@ -13,9 +13,6 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-import mss
-from PIL import Image
-
 from .displays import list_displays
 
 
@@ -85,9 +82,13 @@ class ScreenStreamer:
             "width": int(round(target.width_pt)),
             "height": int(round(target.height_pt)),
         }
+        import mss
+        from PIL import Image
+
         with mss.mss() as sct:
             shot = sct.grab(region)
-            img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            # 直接映射 BGRA 缓冲区。缩放对各通道独立处理，等缩小后再交换红蓝。
+            img = Image.frombuffer("RGBX", shot.size, shot.raw, "raw", "RGBX", 0, 1)
 
         # 快速生成 32x18 缩略哈希判断屏幕是否静止（静止时每 1.5s 仅发一次保活帧）
         thumb = img.resize((32, 18), Image.Resampling.BILINEAR)
@@ -101,6 +102,8 @@ class ScreenStreamer:
             scale = preset.max_width / float(src_w)
             img = img.resize((preset.max_width, max(1, int(round(src_h * scale)))), Image.Resampling.BILINEAR)
 
+        del shot
+        img = Image.frombytes("RGB", img.size, img.tobytes(), "raw", "BGRX")
         buf = io.BytesIO()
         img.save(buf, format="WEBP", quality=preset.quality, method=0)
         self._last_sig = sig

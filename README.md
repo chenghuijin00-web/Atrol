@@ -67,7 +67,11 @@ cd Atrol
 powershell -NoProfile -ExecutionPolicy Bypass -File desktop\build.ps1
 ```
 
-编译完成后双击生成的 `FreefallRemote.exe` 即可无命令行窗口启动，支持最小化驻留系统托盘与右键开关机自启。
+编译后可按用途选择启动方式。
+
+- **平时只用手机控制**，双击 `start-tray.cmd`。它会启动中心服务和已配对的本机 Agent，首次打开面板时才加载 WebView2。右键托盘图标选择「登录 Windows 后自动启动」也使用这个模式。
+- **需要电脑面板**，双击 `FreefallRemote.exe` 或托盘图标。面板默认暂停本机画面，点「开启本机预览」可恢复。手机和其他电脑的画面照常显示。
+- 最小化会保留面板状态并请求浏览器降低内存占用。若暂时不需要面板，可右键托盘图标选择「退出面板（保留远程服务）」以释放浏览器进程。
 
 ---
 

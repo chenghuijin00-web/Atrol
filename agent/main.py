@@ -20,7 +20,6 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 import websockets
 
 from .apps import AppShelf
@@ -41,6 +40,8 @@ def _http_to_ws(server_url: str) -> str:
 
 def do_pair(server_url: str, code: str, name: str) -> int:
     """使用网页端 6 位配对码完成设备绑定，并将长期令牌加密存盘。"""
+    import httpx
+
     base = server_url.strip().rstrip("/")
     os_label = f"{platform.system()} {platform.release()}".strip()
     print(f"[Agent] 正在向 {base} 提交配对码...")

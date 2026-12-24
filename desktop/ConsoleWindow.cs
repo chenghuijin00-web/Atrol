@@ -8,7 +8,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class ConsoleWindow : Form
 {
-    private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+    private WebView2 view;
     private readonly NotifyIcon tray = new NotifyIcon();
     private readonly Timer activation = new Timer { Interval = 300 };
     private readonly Label hint = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
@@ -30,7 +30,7 @@ internal sealed class ConsoleWindow : Form
         Size = new Size(Math.Min(1360, Screen.PrimaryScreen.WorkingArea.Width),
                         Math.Min(900, Screen.PrimaryScreen.WorkingArea.Height));
         MinimumSize = new Size(650, 480);
-        Controls.AddRange(new Control[] { view, hint, retry });
+        Controls.AddRange(new Control[] { hint, retry });
         retry.Click += async (s, e) => await Connect();
         ConfigureTray();
         activation.Tick += (s, e) => { if (signal.WaitOne(0)) Restore(); };
@@ -49,7 +49,7 @@ internal sealed class ConsoleWindow : Form
         tray.Icon = Icon;
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开控制台", null, (s, e) => Restore());
-        menu.Items.Add("重新连接", null, async (s, e) => { Restore(); await Connect(); });
+        menu.Items.Add("重新连接", null, async (s, e) => { Restore(false); await Connect(); });
         auto.Checked = Startup.AutoStart;
         auto.Click += (s, e) => {
             try
@@ -67,21 +67,35 @@ internal sealed class ConsoleWindow : Form
         tray.Visible = true;
     }
 
-    private void Restore()
+    private async void Restore(bool connect = true)
     {
         ShowInTaskbar = true;
         Opacity = 1;
         Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
+        SetMemoryTarget(false);
+        if (connect && !initialized && !retry.Visible) await Connect();
     }
 
     private void ToTray()
     {
         Hide();
+        SetMemoryTarget(true);
         if (notified) return;
         notified = true;
         tray.ShowBalloonTip(2500, Text, "远程服务继续运行。双击托盘图标恢复，右键设置开机自启。", ToolTipIcon.Info);
+    }
+
+    private void SetMemoryTarget(bool low)
+    {
+        if (!initialized || view.CoreWebView2 == null) return;
+        try
+        {
+            view.CoreWebView2.MemoryUsageTargetLevel = low
+                ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
+        catch (NotImplementedException) { } // 旧版 WebView2 不支持此提示。
     }
 
     // 只允许嵌入本机控制台，不接管浏览器登录态，不向网页暴露原生对象。
@@ -89,7 +103,14 @@ internal sealed class ConsoleWindow : Form
     {
         if (initialized) return;
         var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Startup.Data, "desktop-profile"));
+        if (IsDisposed || exiting || !Visible) return;
+        if (view == null)
+        {
+            view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+            Controls.Add(view);
+        }
         await view.EnsureCoreWebView2Async(env);
+        if (IsDisposed || exiting) return;
         var browser = view.CoreWebView2;
         browser.Settings.AreHostObjectsAllowed = false;
         browser.Settings.IsWebMessageEnabled = false;
@@ -104,6 +125,14 @@ internal sealed class ConsoleWindow : Form
             if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                 Failed("控制台加载失败，请重新连接。");
         };
+        // 只传本机公开设备编号，供面板跳过自身画面回传。绝不传递配对令牌。
+        if (!string.IsNullOrEmpty(Startup.LocalDeviceId))
+        {
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            await browser.AddScriptToExecuteOnDocumentCreatedAsync(
+                "if(window === top && location.origin === " + json.Serialize(url.TrimEnd('/')) +
+                ") window.atrolLocalDeviceId = " + json.Serialize(Startup.LocalDeviceId) + ";");
+        }
         initialized = true;
     }
 
@@ -111,15 +140,19 @@ internal sealed class ConsoleWindow : Form
     {
         if (loading) return;
         loading = true;
-        retry.Visible = view.Visible = false;
+        retry.Visible = false;
+        if (view != null) view.Visible = false;
         hint.Text = "正在连接本机服务…";
         hint.Visible = true;
         try
         {
             await Task.Run(() => Startup.EnsureReady(url, port));
-            if (IsDisposed || exiting) return;
+            // 托盘自启只确保服务和 Agent 可用，首次打开面板再加载浏览器。
+            if (IsDisposed || exiting || !Visible) return;
             await InitBrowser();
             if (IsDisposed || exiting) return;
+            if (!initialized) return;
+            SetMemoryTarget(!Visible);
             hint.Visible = false;
             view.Visible = true;
             view.CoreWebView2.Navigate(url);
@@ -132,7 +165,7 @@ internal sealed class ConsoleWindow : Form
     {
         if (IsDisposed || exiting) return;
         hint.Text = message;
-        view.Visible = false;
+        if (view != null) view.Visible = false;
         retry.Visible = hint.Visible = true;
         if (!Visible) tray.ShowBalloonTip(4000, Text, "连接失败，双击托盘图标查看。", ToolTipIcon.Warning);
     }

@@ -42,7 +42,6 @@ from .schemas import (
 from .security import LoginRateLimiter, SecretBox
 from .settings import ServerSettings, load_settings
 from .tunnel import PublicTunnelManager
-from .vision_test import fetch_remote_models, test_vision_connectivity, transcribe_voice
 
 
 def _client_ip(request: Request) -> str:
@@ -401,6 +400,7 @@ def create_app(settings: ServerSettings | None = None) -> Starlette:
         if not vendor or not base_url or not model_name:
             return _err(400, "请补全接口地址与视觉模型名")
 
+        from .vision_test import test_vision_connectivity
         result = await test_vision_connectivity(
             vendor=vendor, base_url=base_url, model_name=model_name, api_key=api_key
         )
@@ -430,6 +430,7 @@ def create_app(settings: ServerSettings | None = None) -> Starlette:
         if not base_url:
             return _err(400, "请先填写 Base URL")
         try:
+            from .vision_test import fetch_remote_models
             res = await fetch_remote_models(vendor=vendor, base_url=base_url, api_key=api_key)
         except Exception as exc:
             return _err(400, str(exc))
@@ -479,6 +480,7 @@ def create_app(settings: ServerSettings | None = None) -> Starlette:
         if not stt_spec:
             return _err(400, "当前模型未配置 STT，请使用 DeepSeek / OpenAI / Gemini 模板并填写有效 Key")
         try:
+            from .vision_test import transcribe_voice
             res = await transcribe_voice(wav_bytes=wav_bytes, stt_spec=stt_spec, base_url=base_url, api_key=api_key)
         except Exception as exc:
             return _err(400, str(exc))

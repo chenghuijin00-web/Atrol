@@ -166,7 +166,7 @@
             <path d="M8.5 20.5h7M12 17v3.5" />
           </svg>
           <div class="empty-title">
-            {{ !device ? '还没有配对电脑' : device.status === 'offline' ? `${device.name} 当前离线` : '正在连接实时画面…' }}
+            {{ !device ? '还没有配对电脑' : device.status === 'offline' ? `${device.name} 当前离线` : previewPaused ? '本机预览已暂停' : '正在连接实时画面…' }}
           </div>
           <div class="empty-sub">
             {{
@@ -174,10 +174,13 @@
                 ? '生成 6 位配对码并在目标电脑运行一条命令，即可绑定并实时控屏。'
                 : device.status === 'offline'
                   ? '在目标电脑运行 start-agent.cmd run 后会自动重连上线。'
-                  : '画面接入后可直接触屏点击、滚轮翻页，或用下方语音/文字驱动 Freefall。'
+                  : previewPaused ? '节省本机内存，不影响手机连接和远程控制。' : '画面接入后可直接触屏点击、滚轮翻页，或用下方语音/文字驱动 Freefall。'
             }}
           </div>
-          <div v-if="!device || device.status === 'offline'" class="empty-actions">
+          <div v-if="previewPaused && device && device.status !== 'offline'" class="empty-actions">
+            <button type="button" class="btn-primary" @click="$emit('toggle-preview')">开启本机预览</button>
+          </div>
+          <div v-else-if="!device || device.status === 'offline'" class="empty-actions">
             <button v-if="!device" type="button" class="btn-primary" @click="$emit('request-pair')">配对第一台电脑</button>
             <template v-else>
               <button type="button" class="btn-outline empty-dark-outline" @click="$emit('open-devices')">切换设备</button>
@@ -194,6 +197,7 @@
     </div>
 
     <div v-if="frameMeta && frameSrc && device && device.status !== 'offline'" class="vp-meta">
+      <button v-if="localPreview" type="button" class="vp-mini-btn" @click="$emit('toggle-preview')">暂停本机预览</button>
       <button type="button" class="pad-toggle" :aria-expanded="padOpen" @click="padOpen = !padOpen">
         <svg width="19" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <rect x="1" y="1" width="22" height="18" rx="4" />
@@ -427,6 +431,8 @@ const props = defineProps<{
   connected: boolean
   device: DeviceDTO | null
   displayId: number
+  localPreview: boolean
+  previewPaused: boolean
   frameSrc: string
   frameMeta: { srcWidth: number; srcHeight: number } | null
   isRunning: boolean
@@ -440,6 +446,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'toggle-preview'): void
   (e: 'select-device', id: string): void
   (e: 'open-app', id: string, windowToken?: string): void
   (e: 'change-display', displayId: number, quality: string): void

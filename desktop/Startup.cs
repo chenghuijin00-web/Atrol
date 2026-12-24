@@ -131,12 +131,16 @@ internal static class Startup
         return true;
     }
 
+    internal static string LocalDeviceId { get; private set; }
+
     private static void EnsureAgent()
     {
         string file = Path.Combine(Data, "agent-credential.json");
+        LocalDeviceId = null;
         if (!File.Exists(file)) return;
         var cred = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
         string id = (string)cred["device_id"];
+        LocalDeviceId = id;
         if (HasAgent(id)) return;
         using (var agent = Launch("\"" + Path.Combine(Root, "run_agent.py") + "\" run"))
         {

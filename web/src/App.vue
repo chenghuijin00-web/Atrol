@@ -60,6 +60,9 @@
           @open-app="openApp"
           :display-id="activeDisplayId"
           :frame-src="frameSrc"
+          :local-preview="isSelf"
+          :preview-paused="previewPaused"
+          @toggle-preview="togglePreview"
           :frame-meta="frameMeta"
           :is-running="isDeviceRunning"
           :live-trace="liveTrace"
@@ -203,8 +206,17 @@ function guardPageZoom(event: Event) {
   if ('touches' in event && (event as TouchEvent).touches.length < 2) return
   event.preventDefault()
 }
+// 仅原生面板提供自身设备 ID。手机和其它电脑仍自动接收画面。
+const localId = (window as Window & { atrolLocalDeviceId?: string }).atrolLocalDeviceId
+const isSelf = computed(() => !!localId && activeDeviceId.value === localId)
+const previewEnabled = ref(false)
+const previewPaused = computed(() => isSelf.value && !previewEnabled.value)
+function togglePreview() {
+  previewEnabled.value = !previewEnabled.value
+  syncVisibility()
+}
 function needsScreen() {
-  return !document.hidden && (!phone.matches || mobileTab.value === 'control')
+  return !previewPaused.value && !document.hidden && (!phone.matches || mobileTab.value === 'control')
 }
 function syncVisibility() {
   if (!user.value || !wsConnected.value) return

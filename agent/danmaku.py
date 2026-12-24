@@ -18,9 +18,10 @@ import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from PIL import Image, ImageDraw, ImageFont
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw, ImageFont
 
 from .displays import list_displays
 
@@ -71,6 +72,8 @@ def format_watcher_label(viewers: int, controllers: int) -> str:
 
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    from PIL import ImageFont
+
     for path in (
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyh.ttc",
@@ -122,6 +125,8 @@ def render_watcher_badge(viewers: int, controllers: int, font_size: int = 15) ->
     scale = 2
     fs = max(13, min(20, int(font_size))) * scale
     font = _load_font(fs)
+
+    from PIL import Image, ImageDraw
 
     dummy = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     draw = ImageDraw.Draw(dummy)
@@ -185,6 +190,8 @@ def render_danmaku_pill(
     fs = max(16, min(28, int(font_size))) * scale
     font = _load_font(fs)
     tag_font = _load_font(max(11, int(font_size * 0.58)) * scale)
+
+    from PIL import Image, ImageDraw
 
     dummy = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     draw = ImageDraw.Draw(dummy)
