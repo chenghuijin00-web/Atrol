@@ -204,11 +204,12 @@ class Shares:
             sink = FrameSink(ws, lambda: self.valid(g) and g.visitor is stop, role=role)
             try:
                 self.audit(g, "join")
-                await ws.send_json(dict(type="share.ready", **g.info()))
+                await ws.send_json(dict(type="share.ready", frame_ack=True, **g.info()))
                 if not self.valid(g):
                     return
                 await self.hub.handle_client_message(g.owner, sink, dict(
-                    type="screen.subscribe", device_id=g.device, display_id=g.display, quality="standard"))
+                    type="screen.subscribe", device_id=g.device, display_id=g.display, quality="standard",
+                    frame_ack=body.get("frame_ack") is True))
                 await self.listen(ws, g, sink, stop)
             finally:
                 g.visitor = None
@@ -236,7 +237,12 @@ class Shares:
                 raw = receive.result()
                 if not sink.seen or len(raw) > 8192:
                     return
-                msg = guest_input(json.loads(raw), g)
+                payload = json.loads(raw)
+                if payload == {"type": "screen.ack"}:
+                    self.hub.frame_received(sink)
+                    receive = asyncio.create_task(ws.receive_text())
+                    continue
+                msg = guest_input(payload, g)
                 if not msg:
                     return
                 if not self.valid(g):

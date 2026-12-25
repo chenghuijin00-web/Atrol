@@ -18,6 +18,7 @@ from freefall.commands import parse_line
 from agent.config_store import AgentCredential
 from agent.main import AgentDaemon
 from server.hub import AgentSession, RealtimeHub
+from agent.video import sized_units
 from httpx import ASGITransport, AsyncClient
 
 
@@ -84,6 +85,118 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         assert [f["data"] for f in b.messages] == ["2"]
         await self.hub.unregister_client(1,b)
         assert self.agent.messages[-1]["streams"] == [{"display_id":1,"quality":"standard","codec":"webp"}]
+
+    async def test_tunnel_receipts(self):
+        self.client.headers = {"origin": "https://screen.example"}
+        subscribe = dict(type="screen.subscribe", device_id="dev", display_id=1, frame_ack=True)
+        await self.hub.handle_client_message(1, self.client, subscribe)
+        assert self.agent.messages[-1]["streams"][0]["remote"]
+        for i in range(10):
+            await self.hub.handle_agent_message(self.sess, dict(type="screen.frame", display_id=1, data=i))
+            await asyncio.gather(*self.hub._frame_writers.values())
+        assert [m["data"] for m in self.client.messages] == [0]
+        await self.hub.handle_client_message(1, self.client, dict(type="screen.ack"))
+        await asyncio.gather(*self.hub._frame_writers.values())
+        assert [m["data"] for m in self.client.messages] == [0, 9]
+        await self.hub.handle_client_message(1, self.client, dict(subscribe, codec="h264"))
+        header = bytes.fromhex("00000001 0500 0320")
+        for i in range(11):
+            await self.hub.handle_video(self.sess, header + bytes([i == 0, i]))
+            await asyncio.gather(*self.hub._frame_writers.values())
+        assert len(self.client.messages) == 10
+        self.hub.frame_received(self.client)
+        await self.hub.handle_video(self.sess, header + bytes([0, 11]))
+        await self.hub.handle_video(self.sess, header + bytes([1, 12]))
+        await asyncio.gather(*self.hub._frame_writers.values())
+        assert len(self.client.messages) == 11 and self.client.messages[-1][-1] == 12
+        await self.hub.unregister_client(1, self.client)
+        assert not self.hub._windows
+
+    async def test_frame_without_next_picture(self):
+        data, sizes = asyncio.StreamReader(), asyncio.StreamReader()
+        data.feed_data(b"abcdef")
+        sizes.feed_data(b"4\r\n2\n8388609\n")
+        frames = sized_units(data, sizes)
+        assert await asyncio.wait_for(anext(frames), .5) == b"abcd"
+        assert await anext(frames) == b"ef"
+        with self.assertRaises(ValueError):
+            await anext(frames)
+
+    async def test_slow_public_video_recovers(self):
+        self.client.headers = {"origin": "https://screen.example"}
+        sub = dict(type="screen.subscribe", device_id="dev", display_id=1,
+                   frame_ack=True, codec="h264", quality="standard")
+        await self.hub.handle_client_message(1, self.client, sub)
+        window = self.hub._windows[self.client]
+        key = bytes.fromhex("00000001 0500 0320 01 00")
+        for _ in range(8):
+            await self.hub.handle_video(self.sess, key)
+            await asyncio.gather(*self.hub._frame_writers.values())
+            window.sent[0] -= .35
+            await self.hub.handle_client_message(1, self.client, dict(type="screen.ack"))
+        assert self.agent.messages[-1]["streams"][0]["quality"] == "eco"
+        assert self.sess.subscribers[self.client] == (1, "standard")
+        for _ in range(30):
+            await self.hub.handle_video(self.sess, key)
+            await asyncio.gather(*self.hub._frame_writers.values())
+            self.hub.frame_received(self.client)
+        assert self.agent.messages[-1]["streams"][0]["quality"] == "eco"
+        window.fast_since -= 20
+        window.last_ack -= 2
+        await self.hub.handle_video(self.sess, key)
+        await asyncio.gather(*self.hub._frame_writers.values())
+        assert self.agent.messages[-1]["streams"][0]["quality"] == "eco"
+        self.hub.frame_received(self.client)
+        window.fast_since -= 20
+        await self.hub.handle_video(self.sess, key)
+        assert self.agent.messages[-1]["streams"][0]["quality"] == "standard"
+        await asyncio.gather(*self.hub._frame_writers.values())
+
+    async def test_stream_state_notifies_adaptation_and_fallback(self):
+        self.client.headers = {"origin": "https://screen.example"}
+        sub = dict(type="screen.subscribe", device_id="dev", display_id=1,
+                   frame_ack=True, stream_state=True, codec="h264", quality="standard")
+        await self.hub.handle_client_message(1, self.client, sub)
+        states = [m for m in self.client.messages if isinstance(m, dict) and m.get("type") == "stream.state"]
+        assert states[-1] == {
+            "type": "stream.state",
+            "device_id": "dev",
+            "display_id": 1,
+            "codec": "h264",
+            "requested_quality": "standard",
+            "effective_quality": "standard",
+            "adapted": False,
+            "remote": True,
+        }
+        window = self.hub._windows[self.client]
+        key = bytes.fromhex("00000001 0500 0320 01 00")
+        for _ in range(8):
+            await self.hub.handle_video(self.sess, key)
+            await asyncio.gather(*self.hub._frame_writers.values())
+            window.sent[0] -= .35
+            await self.hub.handle_client_message(1, self.client, dict(type="screen.ack"))
+        states = [m for m in self.client.messages if isinstance(m, dict) and m.get("type") == "stream.state"]
+        assert states[-1]["effective_quality"] == "eco" and states[-1]["adapted"] is True
+        # 访客/旧客户端回退 WebP 时实时通知前端
+        legacy = Socket()
+        await self.hub.handle_client_message(1, legacy, dict(type="screen.subscribe", device_id="dev", display_id=1))
+        states = [m for m in self.client.messages if isinstance(m, dict) and m.get("type") == "stream.state"]
+        assert states[-1]["codec"] == "webp" and states[-1]["adapted"] is False
+        assert not [m for m in legacy.messages if isinstance(m, dict) and m.get("type") == "stream.state"]
+        await self.hub.unregister_client(1, legacy)
+        await self.hub.unregister_client(1, self.client)
+        assert not self.sess.state_clients and not self.sess.last_stream_states
+
+    async def test_local_video_keeps_selected_quality(self):
+        await self.hub.handle_client_message(1, self.client, dict(
+            type="screen.subscribe", device_id="dev", display_id=1, quality="hd",
+            frame_ack=True, codec="h264"))
+        window = self.hub._windows[self.client]
+        window.slow_samples = 8
+        await self.hub.handle_video(self.sess, bytes.fromhex("00000001 0500 0320 01 00"))
+        await asyncio.gather(*self.hub._frame_writers.values())
+        assert window.reduction == 0
+        assert self.agent.messages[-1]["streams"] == [{"display_id":1,"quality":"hd","codec":"h264"}]
 
     async def test_video_subscription(self):
         subscribe = dict(type="screen.subscribe", device_id="dev", display_id=1)

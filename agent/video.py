@@ -24,6 +24,10 @@ def ffmpeg_path():
 def commands(exe, width, height, quality):
     limit, fps, rate = {"eco": (960, 15, "1200k"), "standard": (1280, 30, "3M"),
                         "hd": (1600, 30, "5M")}.get(quality, (1280, 30, "3M"))
+    remote = quality.startswith("wan-")
+    if remote:
+        limit, fps, rate = {"wan-eco": (800, 20, "360k"), "wan-standard": (1152, 24, "660k"),
+                            "wan-hd": (1600, 30, "1450k")}[quality]
     scale = min(1, limit / width, 1920 / height)
     w, h = (round(n * scale / 2) * 2 for n in (width, height))
     capture = f"ddagrab=output_idx=0:framerate={fps}:draw_mouse=1"
@@ -36,7 +40,8 @@ def commands(exe, width, height, quality):
     ]:
         yield [exe, "-nostdin", "-loglevel", "error", "-filter_complex_threads", "1",
                "-filter_complex", capture + "," + filters,
-               "-c:v", encoder, *options, "-bf", "0", "-g", str(fps), "-b:v", rate,
+               "-c:v", encoder, *options, "-bf", "0", "-g", str(fps // 2 if remote else fps), "-b:v", rate,
+               *(["-maxrate", rate, "-bufsize", f"{int(rate[:-1]) // 6}k"] if remote else []),
                "-fps_mode", "passthrough", "-bsf:v", "h264_metadata=aud=insert",
                "-flush_packets", "1", "-f", "h264", "pipe:1"]
 
@@ -53,6 +58,25 @@ async def access_units(reader):
             raise ValueError("oversized access unit")
 
 
+async def sized_units(reader, sizes):
+    """按复用前的包长度取完整画面，不再等下一帧的分隔符。"""
+    while line := await sizes.readline():
+        size = int(line)
+        if not 0 < size <= 8 * 1024 * 1024:
+            raise ValueError("invalid access unit size")
+        yield await reader.readexactly(size)
+
+
+def encoder_variants(exe, width, height, quality):
+    for args in commands(exe, width, height, quality):
+        # 老版 FFmpeg 可能缺少逐包统计选项，同一编码器先尝试原来的 AUD 读取方式再换显卡。
+        sized = args.copy()
+        sized[sized.index("-loglevel") + 1] = "quiet"
+        sized[-1:-1] = ["-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", "{size}"]
+        yield sized, True
+        yield args, False
+
+
 async def stream_video(display, quality, send):
     # DXGI output zero on the default adapter is the primary monitor. Application
     # display IDs for secondary monitors are location-sorted, not DXGI indices.
@@ -60,15 +84,16 @@ async def stream_video(display, quality, send):
     if not target or not (exe := ffmpeg_path()):
         return
     width, height = int(target.width_pt), int(target.height_pt)
-    for args in commands(exe, width, height, quality):
+    for args, sized in encoder_variants(exe, width, height, quality):
         proc = await asyncio.create_subprocess_exec(
-            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            *args, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE if sized else asyncio.subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
         started = False
         writer = None
         needs_key = True
         try:
-            units = access_units(proc.stdout)
+            units = sized_units(proc.stdout, proc.stderr) if sized else access_units(proc.stdout)
             while True:
                 data = await asyncio.wait_for(anext(units), 2 if started else 4)
                 key = bool(re.search(rb"\x00\x00\x01[\x05\x25\x45\x65]", data))
@@ -76,7 +101,7 @@ async def stream_video(display, quality, send):
                     if not key:
                         break
                     started = True
-                    print(f"[Agent] DXGI {args[args.index('-c:v') + 1]} {quality}")
+                    print(f"[Agent] DXGI {args[args.index('-c:v') + 1]} {quality}", flush=True)
                 # Drain the pipe even if the uplink stalls. Delta pictures after a
                 # skipped frame cannot be decoded until the next IDR.
                 if writer is not None:
@@ -88,7 +113,7 @@ async def stream_video(display, quality, send):
                     continue
                 needs_key = False
                 writer = asyncio.create_task(send(struct.pack("!IHH?", display, width, height, key) + data))
-        except (StopAsyncIteration, asyncio.TimeoutError, ValueError):
+        except (StopAsyncIteration, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError):
             if started:
                 return
         finally:

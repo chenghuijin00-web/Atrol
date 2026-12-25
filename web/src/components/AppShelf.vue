@@ -7,6 +7,7 @@
         </svg>{{ expanded ? '收起' : '应用' }}
       </button>
       <button class="write" @click="$emit('write')">发指令</button>
+      <span v-if="!expanded && sorted.length" class="rail-sep" aria-hidden="true"></span>
       <template v-if="!expanded">
         <button v-for="app in sorted" :key="app.id" :disabled="busy" :class="{ closing: closable(app) }" @click="launch(app)">
           <i :class="{ running: app.running }" aria-hidden="true"></i>{{ app.name }}<span v-if="closable(app)">× 关闭</span>
@@ -173,6 +174,16 @@ button {
   overflow-x: auto;
   padding: 8px 14px;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 20px), transparent 100%);
+}
+
+.rail-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--separator-strong);
+  flex: none;
+  margin: 0 2px;
 }
 
 button {

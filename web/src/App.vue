@@ -12,6 +12,7 @@
               <rect x="2.5" y="3.5" width="19" height="13.5" rx="2.5" />
               <path d="M8.5 20.5h7M12 17v3.5" />
             </svg>
+            <span class="emblem-live-dot" :class="wsConnected ? 'online' : 'busy'"></span>
           </div>
           <span class="brand-name">Freefall Remote</span>
           <span class="ws-state" :class="wsConnected ? 'ok' : 'warn'" role="status">
@@ -61,6 +62,8 @@
           @open-app="openApp"
           :display-id="activeDisplayId"
           :frame-src="frameSrc"
+          :network-ms="networkMs"
+          :stream-state="effectiveStreamState"
           :local-preview="isSelf"
           :preview-paused="previewPaused"
           @toggle-preview="togglePreview"
@@ -167,6 +170,7 @@ import {
   type DeviceDTO,
   type ModelPresetTemplate,
   type ModelProfileDTO,
+  type StreamStateDTO,
   type TaskRunDTO,
   type UserProfile,
 } from './api/client'
@@ -192,10 +196,28 @@ const devicePanelRef = ref<InstanceType<typeof DevicePanel> | null>(null)
 const wsConnected = ref(false)
 const frameSrc = ref('')
 const frameMeta = ref<{ srcWidth: number; srcHeight: number } | null>(null)
+const streamState = ref<StreamStateDTO | null>(null)
 const liveTrace = ref('')
 const liveStep = ref(0)
 const pendingConfirm = ref<Approval | null>(null)
 const toastText = ref('')
+
+// 合并服务端状态通知与客户端实际渲染通道，避免硬件编码失败回退 WebP 时虚报 H.264
+const effectiveStreamState = computed<StreamStateDTO | null>(() => {
+  const actualCodec: 'h264' | 'webp' | null =
+    frameSrc.value === 'h264' ? 'h264' : frameSrc.value ? 'webp' : null
+  if (!streamState.value) {
+    if (!actualCodec) return null
+    const q = (['eco', 'standard', 'hd'].includes(activeQuality.value) ? activeQuality.value : 'standard') as StreamStateDTO['requestedQuality']
+    return { codec: actualCodec, requestedQuality: q, effectiveQuality: q, adapted: false, remote: location.protocol === 'https:' }
+  }
+  if (!actualCodec) return streamState.value
+  return {
+    ...streamState.value,
+    codec: actualCodec,
+    adapted: actualCodec === 'h264' ? streamState.value.adapted : false,
+  }
+})
 
 let tasksVersion = 0
 let lastFrameAt = 0
@@ -209,6 +231,7 @@ const video = new ScreenVideo(async frame => {
   if (wsConnected.value && needsScreen()) subscribeActiveScreen()
 })
 watch(frameSrc, src => { if (!src) video.close() }, { flush: 'sync' })
+const networkMs = ref<number | null>(null)
 let lastPong = 0
 let watchTimer = 0
 const phone = window.matchMedia('(max-width: 860px), (pointer: coarse) and (max-height: 500px) and (max-width: 1024px)')
@@ -238,10 +261,11 @@ function syncVisibility() {
     }
     frameSrc.value = ''
     frameMeta.value = null
+    streamState.value = null
     return
   }
   if (Date.now() - lastPong > 22000) connectWs()
-  else subscribeActiveScreen()
+  else if (!frameSrc.value) subscribeActiveScreen()
 }
 watch(mobileTab, () => {
   if (!phone.matches) return
@@ -368,6 +392,7 @@ function clearTarget() {
   recentTasks.value = []
   frameSrc.value = ''
   frameMeta.value = null
+  streamState.value = null
   pendingConfirm.value = activeDevice.value?.approval || null
   liveTrace.value = activeDevice.value?.active_task_summary || ''
   liveStep.value = 0
@@ -385,7 +410,7 @@ function checkConnection() {
     connectWs()
     return
   }
-  sendWs({ type: 'client.ping' })
+  sendWs({ type: 'client.ping', sent: performance.now() })
   if (needsScreen() && now - lastFrameAt > 9000 && activeDevice.value?.status !== 'offline') {
     frameSrc.value = ''
     frameMeta.value = null
@@ -396,12 +421,18 @@ function checkConnection() {
 function connectWs() {
   closeWs()
   const socket = new WebSocket(buildClientWsUrl())
+  let receipts = false
+  const acknowledge = () => {
+    if (receipts && socket.readyState === WebSocket.OPEN) socket.send('{"type":"screen.ack"}')
+  }
   socket.binaryType = 'arraybuffer'
   ws = socket
   socket.onopen = () => {
     if (socket !== ws || !user.value) return
     lastPong = Date.now()
     wsConnected.value = true
+    networkMs.value = null
+    sendWs({ type: 'client.ping', sent: performance.now() })
     void refreshTasks()
     subscribeActiveScreen()
   }
@@ -409,6 +440,7 @@ function connectWs() {
     if (socket !== ws) return
     try {
       if (ev.data instanceof ArrayBuffer) {
+        acknowledge()
         const packet = videoPacket(ev.data)
         if (!packet || !video.enabled || !needsScreen() || packet.device !== activeDeviceId.value ||
             packet.display !== activeDisplayId.value || activeDevice.value?.status === 'offline') return
@@ -416,7 +448,10 @@ function connectWs() {
         video.push(packet.key, packet.data)
         return
       }
-      handleWsMessage(JSON.parse(ev.data))
+      const message = JSON.parse(ev.data)
+      if (message.type === 'devices.update' && message.frame_ack) receipts = true
+      if (message.type === 'screen.frame') acknowledge()
+      handleWsMessage(message)
     } catch {
       // 忽略异常帧
     }
@@ -449,6 +484,7 @@ function connectWs() {
 function closeWs() {
   frameSrc.value = ''
   frameMeta.value = null
+  streamState.value = null
   pendingConfirm.value = null
   if (reconnectTimer) {
     window.clearTimeout(reconnectTimer)
@@ -482,11 +518,14 @@ function subscribeActiveScreen() {
   if (!wsConnected.value || !needsScreen() || !dev || dev.status === 'offline') {
     frameSrc.value = ''
     frameMeta.value = null
+    streamState.value = null
     return
   }
   lastFrameAt = Date.now()
   sendWs({
     type: 'screen.subscribe',
+    frame_ack: true,
+    stream_state: true,
     codec: video.enabled ? 'h264' : 'webp',
     device_id: dev.id,
     display_id: activeDisplayId.value,
@@ -496,7 +535,10 @@ function subscribeActiveScreen() {
 
 function handleWsMessage(msg: Record<string, unknown>) {
   const t = String(msg.type || '')
-  if (t === 'server.pong') lastPong = Date.now()
+  if (t === 'server.pong') {
+    lastPong = Date.now()
+    if (typeof msg.sent === 'number') networkMs.value = Math.max(1, Math.round(performance.now() - msg.sent))
+  }
   if (t === 'devices.update' && Array.isArray(msg.devices)) {
     const prevOnline = activeDevice.value?.status !== 'offline' && Boolean(activeDevice.value)
     const prevId = activeDeviceId.value
@@ -526,6 +568,32 @@ function handleWsMessage(msg: Record<string, unknown>) {
     } else if (!nowOnline) {
       frameSrc.value = ''
       frameMeta.value = null
+    }
+  } else if (t === 'stream.state') {
+    if (msg.device_id !== activeDeviceId.value || Number(msg.display_id) !== activeDisplayId.value) return
+    const normalizeQ = (val: unknown): StreamStateDTO['requestedQuality'] =>
+      val === 'eco' || val === 'hd' ? val : 'standard'
+    const qualityNames: Record<StreamStateDTO['requestedQuality'], string> = {
+      eco: '省流',
+      standard: '标准',
+      hd: '高清',
+    }
+    const prev = streamState.value
+    const next: StreamStateDTO = {
+      codec: msg.codec === 'h264' ? 'h264' : 'webp',
+      requestedQuality: normalizeQ(msg.requested_quality),
+      effectiveQuality: normalizeQ(msg.effective_quality),
+      adapted: msg.adapted === true,
+      remote: msg.remote === true,
+    }
+    streamState.value = next
+    // 仅在同一请求档位发生公网自动降档或恢复时给出极克制的单句提示
+    if (prev && prev.requestedQuality === next.requestedQuality) {
+      if (!prev.adapted && next.adapted) {
+        showToast(`公网波动，已暂切至${qualityNames[next.effectiveQuality]}保流畅`)
+      } else if (prev.adapted && !next.adapted && next.effectiveQuality === next.requestedQuality) {
+        showToast(`网络稳定，画质已恢复至${qualityNames[next.effectiveQuality]}`)
+      }
     }
   } else if (t === 'screen.frame') {
     if (!needsScreen() || msg.device_id !== activeDeviceId.value || activeDevice.value?.status === 'offline') return
@@ -711,6 +779,7 @@ function clearWorkspace() {
 }
 
 .brand-emblem {
+  position: relative;
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -721,6 +790,22 @@ function clearWorkspace() {
   flex-shrink: 0;
 }
 
+.emblem-live-dot {
+  display: none;
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--surface);
+  background: var(--ok);
+}
+
+.emblem-live-dot.busy {
+  background: var(--warn);
+}
+
 .brand-name {
   font-family: var(--font-display);
   font-size: 15.5px;
@@ -728,6 +813,8 @@ function clearWorkspace() {
   letter-spacing: -0.02em;
   color: var(--fg);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ws-state {
@@ -866,8 +953,10 @@ function clearWorkspace() {
   .header-right, .header-left { gap: 6px; }
   .header-right { flex-shrink: 0; }
   .logout-btn { white-space: nowrap; min-height: 40px; padding: 0 6px; }
-  .ws-state { padding: 3px 6px; }
-  .ws-state.ok span:last-child { display: none; }
+  .emblem-live-dot { display: block; }
+  /* 移动端正常在线时状态已融入品牌图标右下角绿点，仅异常重连时展开提示胶囊 */
+  .ws-state.ok { display: none; }
+  .ws-state.warn { padding: 3px 8px; }
   .brand-emblem { flex-shrink: 0; }
   .brand-name { font-size: 14px; }
   .user-pill {
@@ -922,8 +1011,10 @@ function clearWorkspace() {
   }
 }
 @media (max-width: 375px) {
+  .brand-name { font-size: 13.5px; }
+}
+@media (max-width: 355px) {
   .brand-name { display: none; }
-  .ws-state.ok span:last-child { display: inline; }
 }
 @media (max-width: 480px) {
   .header-left:has(.warn) .brand-name { display: none; }

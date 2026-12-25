@@ -43,6 +43,8 @@ class AgentSession:
     subscribers: dict[WebSocket, tuple[int, str]] = field(default_factory=dict)
     video_clients: set[WebSocket] = field(default_factory=set)
     needs_key: set[WebSocket] = field(default_factory=set)
+    state_clients: set[WebSocket] = field(default_factory=set)
+    last_stream_states: dict[WebSocket, dict[str, Any]] = field(default_factory=dict)
     streaming_display_id: int | None = None
     last_watchers: list[dict[str, int]] = field(default_factory=list)
 
@@ -90,6 +92,50 @@ def _watcher_summary(sess: AgentSession) -> tuple[int, int, list[dict[str, int]]
     return total_v, total_c, displays
 
 
+@dataclass
+class FrameWindow:
+    # A completed send only means that the local proxy accepted the bytes.
+    # WebSocket delivery is ordered, so one receipt releases one frame.
+    outstanding: int = 0
+    latest: str | None = None
+    sent: list[float] = field(default_factory=list)
+    slow_samples: int = 0
+    fast_since: float = 0
+    last_ack: float = 0
+    reduction: int = 0
+
+    def received(self, now: float) -> None:
+        """按 WebSocket 顺序统计发送至回执的耗时，队列最多 8 项。"""
+        if not self.sent:
+            return
+        started = self.sent.pop(0)
+        if not started:
+            return
+        delay = now - started
+        self.slow_samples = min(8, self.slow_samples + 1) if delay >= .20 else 0
+        if now - self.last_ack > 1:
+            self.fast_since = 0
+        self.last_ack = now
+        if delay < .11:
+            self.fast_since = self.fast_since or now
+        else:
+            self.fast_since = 0
+
+    def adjust(self, quality: str, now: float) -> bool:
+        # 连续慢回执才降档，稳定 15 秒再逐档恢复，避免反复重启硬编码进程。
+        maximum = {"eco": 0, "standard": 1, "hd": 2}.get(quality, 0)
+        if self.slow_samples >= 6 and self.reduction < maximum:
+            self.reduction += 1
+        elif self.reduction and self.fast_since and now - self.fast_since >= 15 and now - self.last_ack < 1:
+            self.reduction -= 1
+        else:
+            return False
+        self.fast_since = self.slow_samples = 0
+        # 切档前的在途帧仍需释放计数，但不能用于判断新档位。
+        self.sent = [0.0] * len(self.sent)
+        return True
+
+
 class RealtimeHub:
     """全站实时连接管理器。"""
 
@@ -99,6 +145,7 @@ class RealtimeHub:
         self._agents: dict[str, AgentSession] = {}  # device_id -> AgentSession
         self._user_clients: dict[int, set[WebSocket]] = {}  # user_id -> web clients
         self._lock = asyncio.Lock()
+        self._windows: dict[WebSocket, FrameWindow] = {}
         self._frame_writers: dict[WebSocket, asyncio.Task] = {}
 
     # ---------- 设备列表实时状态融合 ----------
@@ -154,6 +201,7 @@ class RealtimeHub:
                 subscribers=carried_subs,
                 video_clients=set(old.video_clients) if old else set(),
                 needs_key=set(carried_subs),
+                state_clients=set(old.state_clients) if old else set(),
             )
             self._agents[dev.id] = sess
         if old_ws is not None:
@@ -176,6 +224,8 @@ class RealtimeHub:
             user_id = sess.user_id
             if sess.active_task_id:
                 self._db.update_task_run(sess.active_task_id, status="failed", last_message="连接中断，等待电脑回传结果", finished=True)
+            for client in sess.subscribers:
+                self._windows.pop(client, None)
             del self._agents[device_id]
         self._db.update_device_runtime(device_id, status="offline")
         if user_id is not None:
@@ -208,6 +258,7 @@ class RealtimeHub:
         return sess if any(d.display_id == display for d in sess.displays) else None
 
     async def unregister_client(self, user_id: int, ws: WebSocket) -> None:
+        self._windows.pop(ws, None)
         writer = self._frame_writers.pop(ws, None)
         if writer:
             writer.cancel()
@@ -223,6 +274,8 @@ class RealtimeHub:
                     del sess.subscribers[ws]
                     sess.video_clients.discard(ws)
                     sess.needs_key.discard(ws)
+                    sess.state_clients.discard(ws)
+                    sess.last_stream_states.pop(ws, None)
                     affected_agents.append(sess)
         for sess in affected_agents:
             await self._sync_stream_subscription(sess)
@@ -334,8 +387,11 @@ class RealtimeHub:
         mtype = msg.get("type")
         device_id = str(msg.get("device_id") or "")
 
+        if mtype == "screen.ack":
+            self.frame_received(ws)
+            return
         if mtype == "client.ping":
-            await ws.send_json({"type": "server.pong", "ts": time.time()})
+            await ws.send_json({"type": "server.pong", "ts": time.time(), "sent": msg.get("sent")})
             return
 
         if not device_id:
@@ -369,9 +425,20 @@ class RealtimeHub:
                         del other.subscribers[ws]
                         other.video_clients.discard(ws)
                         other.needs_key.discard(ws)
+                        other.state_clients.discard(ws)
+                        other.last_stream_states.pop(ws, None)
                         affected_others.append(other)
                 sess.subscribers.pop(ws, None)
                 sess.subscribers[ws] = (display_id, quality)
+                self._windows.pop(ws, None)
+                if msg.get("frame_ack") is True:
+                    self._windows[ws] = FrameWindow()
+                if msg.get("stream_state") is True:
+                    sess.state_clients.add(ws)
+                    sess.last_stream_states.pop(ws, None)
+                else:
+                    sess.state_clients.discard(ws)
+                    sess.last_stream_states.pop(ws, None)
                 if msg.get("codec") == "h264":
                     sess.video_clients.add(ws)
                     sess.needs_key.add(ws)
@@ -384,9 +451,13 @@ class RealtimeHub:
 
         elif mtype == "screen.unsubscribe":
             async with self._lock:
+                if ws in sess.subscribers:
+                    self._windows.pop(ws, None)
                 sess.subscribers.pop(ws, None)
                 sess.video_clients.discard(ws)
                 sess.needs_key.discard(ws)
+                sess.state_clients.discard(ws)
+                sess.last_stream_states.pop(ws, None)
             await self._sync_stream_subscription(sess)
 
         elif mtype in ("apps.open", "apps.close"):
@@ -541,19 +612,54 @@ class RealtimeHub:
                     pass
         else:
             # One stream per display, shared by clients. The last selection also serves legacy agents.
-            streams = dict(sess.subscribers.values())
+            base_streams = dict(sess.subscribers.values())
+            streams = dict(base_streams)
             legacy = {did for c, (did, _) in sess.subscribers.items() if c not in sess.video_clients}
+            remote = {did for c, (did, _) in sess.subscribers.items()
+                      if _subscriber_role(c).startswith("guest") or
+                      (getattr(c, "headers", {}) or {}).get("origin", "").startswith("https://")}
             target_display, quality = next(reversed(sess.subscribers.values()))
+            # 同屏共享一条流，仅调整实际编码档位，保留用户选择用于恢复和退订。
+            levels = ("eco", "standard", "hd")
+            reductions = {}
+            for client, (did, _) in sess.subscribers.items():
+                window = self._windows.get(client)
+                if did in remote and did not in legacy and window and window.reduction:
+                    reductions[did] = max(reductions.get(did, 0), window.reduction)
+            for did, steps in reductions.items():
+                if streams[did] in levels:
+                    streams[did] = levels[max(0, levels.index(streams[did]) - steps)]
             sess.streaming_display_id = target_display
             try:
                 await sess.ws.send_json(
                     {"type": "screen.start", "display_id": target_display, "quality": quality,
-                     "streams": [{"display_id": did, "quality": q,
+                     "streams": [{"display_id": did, "quality": q, **({"remote": True} if did in remote else {}),
                                   "codec": "webp" if did in legacy else "h264"}
                                  for did, q in streams.items()]}
                 )
             except Exception:
                 pass
+            # 向声明支持 stream_state 的客户端同步当前实际编码与自动降档状态（不影响旧版客户端）。
+            for client, (did, req_q) in list(sess.subscribers.items()):
+                if client not in sess.state_clients or did not in streams:
+                    continue
+                eff_q = streams[did]
+                state_msg = {
+                    "type": "stream.state",
+                    "device_id": sess.device_id,
+                    "display_id": did,
+                    "codec": "webp" if did in legacy else "h264",
+                    "requested_quality": req_q,
+                    "effective_quality": eff_q,
+                    "adapted": bool(did in reductions and eff_q != base_streams.get(did)),
+                    "remote": did in remote,
+                }
+                if sess.last_stream_states.get(client) != state_msg:
+                    sess.last_stream_states[client] = state_msg
+                    try:
+                        await client.send_json(state_msg)
+                    except Exception:
+                        pass
 
         _, _, per_display = _watcher_summary(sess)
         if per_display != sess.last_watchers:
@@ -571,7 +677,7 @@ class RealtimeHub:
 
     async def _send_device_list_to_one(self, user_id: int, ws: WebSocket) -> None:
         devices = self.enrich_devices(self._db.list_devices(user_id))
-        await ws.send_json({"type": "devices.update", "devices": [d.model_dump() for d in devices]})
+        await ws.send_json({"type": "devices.update", "frame_ack": True, "devices": [d.model_dump() for d in devices]})
 
     async def _broadcast_to_user(self, user_id: int, payload: dict[str, Any]) -> None:
         clients = list(self._user_clients.get(user_id, ()))
@@ -584,23 +690,57 @@ class RealtimeHub:
             except Exception:
                 pass
 
+    def frame_received(self, client: WebSocket) -> None:
+        window = self._windows.get(client)
+        if not window or not window.outstanding:
+            return
+        window.outstanding -= 1
+        window.received(time.monotonic())
+        if not window.outstanding and window.latest is not None:
+            raw, window.latest = window.latest, None
+            self._queue_picture(client, raw)
+
+    def _queue_picture(self, client: WebSocket, raw: str) -> None:
+        window = self._windows.get(client)
+        if window and window.outstanding:
+            window.latest = raw
+            return
+        pending = self._frame_writers.get(client)
+        if pending and not pending.done():
+            return
+        if window:
+            window.outstanding += 1
+        self._frame_writers[client] = asyncio.create_task(self._send_frame(client, raw))
+
     async def handle_video(self, sess: AgentSession, data: bytes) -> None:
         if self._agents.get(sess.device_id) is not sess or not 9 < len(data) <= 8 * 1024 * 1024:
             return
         display = int.from_bytes(data[:4], "big")
         # Device identity comes from the authenticated session, never the agent packet.
         raw = sess.device_id.encode() + b"\n" + data
+        changed = False
+        now = time.monotonic()
+        requested = dict(sess.subscribers.values()).get(display)
         for client, (did, _) in sess.subscribers.items():
             if did != display or client not in sess.video_clients:
                 continue
             pending = self._frame_writers.get(client)
-            if pending and not pending.done():
+            window = self._windows.get(client)
+            if window and (getattr(client, "headers", {}) or {}).get("origin", "").startswith("https://"):
+                changed |= window.adjust(requested, now)
+            if (pending and not pending.done()) or (window and window.outstanding >= 8):
                 sess.needs_key.add(client)
                 continue
             if not data[8] and client in sess.needs_key:
                 continue
             sess.needs_key.discard(client)
+            if window:
+                window.latest = None
+                window.outstanding += 1
+                window.sent.append(now)
             self._frame_writers[client] = asyncio.create_task(self._send_frame(client, raw))
+        if changed:
+            await self._sync_stream_subscription(sess)
 
     async def _broadcast_to_subscribers(self, sess: AgentSession, payload: dict[str, Any]) -> None:
         subs = list(sess.subscribers.keys())
@@ -611,9 +751,7 @@ class RealtimeHub:
             if sess.subscribers[c][0] != payload.get("display_id"):
                 continue
             # A slow phone may drop video frames, but must never stall task and heartbeat handling.
-            pending = self._frame_writers.get(c)
-            if not pending or pending.done():
-                self._frame_writers[c] = asyncio.create_task(self._send_frame(c, raw))
+            self._queue_picture(c, raw)
 
     @staticmethod
     async def _send_frame(client: WebSocket, raw: str | bytes) -> None:

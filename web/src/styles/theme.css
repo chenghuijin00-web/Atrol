@@ -344,13 +344,14 @@ select:focus-visible {
   box-shadow: var(--shadow-card);
 }
 
-/* Apple 灵动胶囊全局提示 */
+/* Apple 灵动胶囊全局提示（位于底部安全区上方，不遮挡顶栏与设备/画质控制条） */
 .toast-global {
   position: fixed;
-  top: max(14px, env(safe-area-inset-top));
+  bottom: max(22px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 90;
+  z-index: 98;
+  pointer-events: none;
   background: var(--surface-glass-strong);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
@@ -359,13 +360,31 @@ select:focus-visible {
   font-size: 13px;
   line-height: 1.45;
   font-weight: 500;
-  padding: 10px 18px;
+  padding: 9px 16px;
   border-radius: 999px;
   box-shadow: var(--shadow-popover);
   max-width: min(calc(100vw - 24px), 440px);
   text-align: center;
   overflow-wrap: anywhere;
   word-break: break-word;
+  animation: toast-rise 0.22s var(--ease-apple) both;
+}
+
+@media (max-width: 860px), (pointer: coarse) and (max-height: 500px) and (max-width: 1024px) {
+  .toast-global {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+}
+
+@keyframes toast-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 /* 控屏和访客共享同一套全屏坐标系，外层保持原生全屏尺寸。 */

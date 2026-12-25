@@ -6,11 +6,17 @@
     <!-- 顶部 Apple 统一工具条：灵动设备胶囊 + 屏幕切换 + iOS 分段画质控制器 -->
     <div class="stage-top">
       <div class="pill-group">
-        <button type="button" class="dynamic-pill" :aria-expanded="switchOpen" @click="devices.length > 1 ? switchOpen = !switchOpen : $emit('open-devices')">
+        <button
+          type="button"
+          class="dynamic-pill"
+          :title="streamTooltip"
+          :aria-expanded="switchOpen"
+          @click="devices.length > 1 ? switchOpen = !switchOpen : $emit('open-devices')"
+        >
           <span class="dot" :class="device?.status || 'offline'"></span>
           <span class="pill-dev-name">{{ device ? device.name : '未选择设备' }}</span>
-          <span v-if="device && device.latency_ms != null" class="pill-sep"></span>
-          <span v-if="device && device.latency_ms != null" class="mono pill-lat">{{ device.latency_ms }}ms</span>
+          <span v-if="device && networkMs != null" class="pill-sep"></span>
+          <span v-if="device && networkMs != null" class="mono pill-lat" :class="latencyTone">{{ networkMs }}ms</span>
           <svg v-if="devices.length > 1" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M6 9l6 6 6-6" />
           </svg>
@@ -53,15 +59,21 @@
           v-for="q in qualities"
           :key="q.id"
           type="button"
-          :class="{ on: quality === q.id }"
+          :class="{ on: quality === q.id, adapted: isAdaptedTo(q.id) }"
+          :title="isAdaptedTo(q.id) ? '公网弱网护航中：当前实际以该档位传输，网络稳定后自动恢复' : undefined"
           @click="setQuality(q.id)"
         >
-          {{ q.label }}
+          <span>{{ q.label }}</span>
+          <span v-if="isAdaptedTo(q.id)" class="adapt-dot" aria-hidden="true"></span>
         </button>
       </div>
     </div>
 
     <div v-if="switchOpen" class="switcher" aria-label="切换电脑">
+      <div v-if="streamDetailLine" class="switcher-telemetry">
+        <span class="dot" :class="streamState?.adapted ? 'busy' : 'online'"></span>
+        <span>{{ streamDetailLine }}</span>
+      </div>
       <button v-for="item in devices" :key="item.id" :aria-pressed="item.id === device?.id"
         @click="switchOpen = false; $emit('select-device', item.id)">
         <span class="dot" :class="item.status"></span>
@@ -72,58 +84,105 @@
     <!-- 主角：Apple Display 风格实时屏幕画布（点击落点 1:1 映射，支持全屏与双指缩放拖放） -->
     <div ref="viewportWrapRef" class="viewport-wrap" :class="{ 'is-fullscreen': isFullscreen }">
       <div class="screen-plane" :class="{ rotated }">
-        <!-- 全屏模式悬浮控制胶囊（毛玻璃暗色，避开安全区） -->
-        <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
-          <span v-if="device" class="fs-device-tag">
-            <span class="dot" :class="device.status || 'offline'"></span>
-            <span>{{ device.name }}</span>
-          </span>
-          <button
-            v-if="device && device.displays.length > 1"
-            type="button"
-            class="fs-hud-btn"
-            @click="cycleDisplay"
-          >
-            {{ currentDisplayLabel }}
-          </button>
-          <button
-            v-if="frameSrc"
-            type="button"
-            class="fs-hud-btn"
-            :class="{ on: zoom > 1 }"
-            aria-label="全屏切换放大倍数"
-            @click="cycleZoom"
-          >
-            {{ zoomBadgeText }}
-          </button>
-          <button
-            v-if="frameSrc && zoom > 1"
-            type="button"
-            class="fs-hud-btn"
-            @click="resetZoom"
-          >
-            还原
-          </button>
-          <button
-            v-if="frameSrc && device && device.status !== 'offline'"
-            type="button"
-            class="fs-hud-btn"
-            :class="{ on: padOpen }"
-            @click="padOpen = !padOpen"
-          >
-            触控板
-          </button>
-          <button
-            type="button"
-            class="fs-hud-btn fs-exit"
-            aria-label="退出全屏"
-            @click="exitFullscreen"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
-            </svg>
-            <span>退出全屏</span>
-          </button>
+        <!-- 全屏模式悬浮控制胶囊（毛玻璃暗色，可一键收起至边角，不挡 Windows 窗口关闭键） -->
+        <div v-if="isFullscreen" class="fs-hud" :class="{ collapsed: fsHudCollapsed }" role="toolbar" aria-label="全屏控制条">
+          <template v-if="fsHudCollapsed">
+            <button
+              type="button"
+              class="fs-hud-btn fs-expand-pill"
+              aria-label="展开全屏控制条"
+              title="展开控制条"
+              @click="fsHudCollapsed = false"
+            >
+              <span class="dot" :class="device?.status || 'offline'"></span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="fs-hud-btn fs-collapse-btn"
+              aria-label="收起全屏控制条"
+              title="收起至角落（不遮挡窗口按钮）"
+              @click="fsHudCollapsed = true"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6" />
+              </svg>
+            </button>
+            <span v-if="device" class="fs-device-tag">
+              <span class="dot" :class="device.status || 'offline'"></span>
+              <span>{{ device.name }}</span>
+              <span v-if="networkMs != null" class="mono fs-lat" :class="latencyTone">{{ networkMs }}ms</span>
+            </span>
+            <button
+              v-if="device && device.displays.length > 1"
+              type="button"
+              class="fs-hud-btn"
+              @click="cycleDisplay"
+            >
+              {{ currentDisplayLabel }}
+            </button>
+            <button
+              v-if="frameSrc"
+              type="button"
+              class="fs-hud-btn"
+              :title="streamState?.adapted ? '弱网护航中，点击切换清晰度' : '点击切换清晰度'"
+              @click="cycleQuality"
+            >
+              <span>{{ currentQualityLabel }}</span>
+              <span v-if="streamState?.adapted" class="adapt-dot" aria-hidden="true"></span>
+            </button>
+            <button
+              v-if="frameSrc"
+              type="button"
+              class="fs-hud-btn"
+              :class="{ on: zoom > 1 }"
+              aria-label="全屏切换放大倍数"
+              @click="cycleZoom"
+            >
+              {{ zoomBadgeText }}
+            </button>
+            <button
+              v-if="frameSrc && zoom > 1"
+              type="button"
+              class="fs-hud-btn"
+              @click="resetZoom"
+            >
+              还原
+            </button>
+            <button
+              v-if="frameSrc && device && device.status !== 'offline'"
+              type="button"
+              class="fs-hud-btn"
+              :class="{ on: padOpen }"
+              @click="toggleFsPad"
+            >
+              触控板
+            </button>
+            <button
+              v-if="frameSrc && device && device.status !== 'offline'"
+              type="button"
+              class="fs-hud-btn"
+              :class="{ on: fsInputOpen }"
+              @click="toggleFsInput"
+            >
+              输字
+            </button>
+            <button
+              type="button"
+              class="fs-hud-btn fs-exit"
+              aria-label="退出全屏"
+              @click="exitFullscreen"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+              </svg>
+              <span>退出全屏</span>
+            </button>
+          </template>
         </div>
 
         <div
@@ -161,10 +220,12 @@
               :style="{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }" aria-hidden="true">
               <path d="M1 1L19 14H11L15 23L11 25L7 16L1 22Z" fill="#151518" stroke="white" stroke-width="1.7" stroke-linejoin="round" />
             </svg>
-            <!-- 点击落点反馈圈（精确锚定在画面盒内） -->
+            <!-- 点击落点反馈圈（区分左键/双击/右键，精确锚定在画面盒内） -->
             <span
               v-if="ripple"
+              :key="ripple.id"
               class="tap-ripple"
+              :class="`is-${ripple.action}`"
               :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
             ></span>
           </div>
@@ -199,6 +260,48 @@
           </div>
         </div>
 
+        <!-- 全屏内嵌悬浮输字与高频快捷键抽屉（不退出全屏即可输字与按 Esc/Enter/右键） -->
+        <div v-if="isFullscreen && fsInputOpen && frameSrc && device && device.status !== 'offline'" class="fs-input-drawer">
+          <div class="fs-quick-keys">
+            <button type="button" class="fs-key-btn" @click="sendKey('esc')">Esc</button>
+            <button type="button" class="fs-key-btn" @click="sendKey('enter')">Enter</button>
+            <button type="button" class="fs-key-btn" @click="sendKey('backspace')">退格</button>
+            <button type="button" class="fs-key-btn" @click="sendKey('alt+tab')">切窗</button>
+            <button
+              type="button"
+              class="fs-key-btn"
+              :class="{ on: pointerMode === 'right_click' }"
+              @click="togglePointerMode('right_click')"
+            >
+              {{ pointerMode === 'right_click' ? '右键开' : '右键' }}
+            </button>
+            <button
+              v-for="phrase in [...customPhrases, ...phrases].slice(0, 4)"
+              :key="phrase.label"
+              type="button"
+              class="fs-key-btn phrase"
+              @click="insertFsPhrase(phrase.text)"
+            >
+              {{ phrase.label }}
+            </button>
+          </div>
+          <div class="fs-input-row">
+            <input
+              ref="fsInputRef"
+              v-model="directTextVal"
+              maxlength="1000"
+              autocomplete="off"
+              class="fs-text-input"
+              aria-label="全屏向电脑输入文字"
+              placeholder="输入文字到当前电脑窗口…"
+              @keydown.enter.prevent="!$event.isComposing && submitFsText(true)"
+              @keydown.esc.stop.prevent="fsInputOpen = false"
+            />
+            <button type="button" class="fs-send-sub" :disabled="!directTextVal" @click="submitFsText(false)">仅输入</button>
+            <button type="button" class="btn-primary fs-send-main" :disabled="!directTextVal" @click="submitFsText(true)">回车</button>
+          </div>
+        </div>
+
         <!-- 全屏内嵌悬浮触控板 -->
         <div v-if="isFullscreen && padOpen && frameSrc && device && device.status !== 'offline'" class="fs-pad-drawer">
           <TouchPad :rotated="rotated" @move="movePad" @press="sendAtPointer" @scroll="sendAtPointer('scroll', $event)" />
@@ -208,23 +311,48 @@
     </div>
 
     <div v-if="frameMeta && frameSrc && device && device.status !== 'offline'" class="vp-meta">
-      <button v-if="localPreview" type="button" class="vp-mini-btn" @click="$emit('toggle-preview')">暂停本机预览</button>
-      <button type="button" class="pad-toggle" :aria-expanded="padOpen" @click="padOpen = !padOpen">
-        <svg width="19" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <rect x="1" y="1" width="22" height="18" rx="4" />
-          <path d="M1 13h22M12 13v6" />
-        </svg>
-        {{ padOpen ? '收起触控板' : '触控板' }}
+      <div class="vp-left">
+        <button v-if="localPreview" type="button" class="vp-mini-btn" @click="$emit('toggle-preview')">暂停本机预览</button>
+        <button type="button" class="pad-toggle" :aria-expanded="padOpen" @click="padOpen = !padOpen">
+          <svg width="19" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <rect x="1" y="1" width="22" height="18" rx="4" />
+            <path d="M1 13h22M12 13v6" />
+          </svg>
+          {{ padOpen ? '收起触控板' : '触控板' }}
+        </button>
+        <button type="button" class="vp-mini-btn" aria-label="切换画面放大倍数" :aria-pressed="zoom > 1" @click="cycleZoom">
+          {{ zoomLabel }}
+        </button>
+      </div>
+
+      <button
+        v-if="pointerMode !== 'click'"
+        type="button"
+        class="vp-mode-pill"
+        title="点击取消，恢复左键直控"
+        @click="pointerMode = 'click'"
+      >
+        <span>{{ pointerModeLabel }}</span>
+        <span aria-hidden="true">×</span>
       </button>
-      <button type="button" class="vp-mini-btn" aria-label="切换画面放大倍数" :aria-pressed="zoom > 1" @click="cycleZoom">
-        {{ zoomLabel }}
+      <button
+        v-else-if="streamState?.adapted"
+        type="button"
+        class="vp-adapt-pill"
+        @click="$emit('toast', `公网拥堵时自动暂用${effectiveQualityLabel}档保流畅，网络稳定 15 秒后恢复`)"
+      >
+        <span class="adapt-dot" aria-hidden="true"></span>
+        <span>暂用{{ effectiveQualityLabel }}</span>
       </button>
-      <span class="vp-badge">{{ zoom > 1 && pointerMode === 'click' ? '拖动画面' : pointerModeLabel }}</span>
-      <span v-if="padOpen" class="mono">{{ frameMeta.srcWidth }}×{{ frameMeta.srcHeight }}</span>
-      <template v-else>
-        <button type="button" class="vp-mini-btn" aria-label="向上滚动页面" @click="sendQuickScroll(4)">滚↑</button>
-        <button type="button" class="vp-mini-btn" aria-label="向下滚动页面" @click="sendQuickScroll(-4)">滚↓</button>
-      </template>
+      <span v-else class="vp-badge">{{ zoom > 1 ? '拖动画面' : pointerModeLabel }}</span>
+
+      <div class="vp-right">
+        <span v-if="padOpen" class="mono vp-res">{{ frameMeta.srcWidth }}×{{ frameMeta.srcHeight }}</span>
+        <div v-else class="scroll-pair" role="group" aria-label="快捷滚动">
+          <button type="button" class="vp-scroll-btn" aria-label="向上滚动页面" @click="sendQuickScroll(4)">滚↑</button>
+          <button type="button" class="vp-scroll-btn" aria-label="向下滚动页面" @click="sendQuickScroll(-4)">滚↓</button>
+        </div>
+      </div>
     </div>
     <div v-if="padOpen && !isFullscreen && frameSrc && device && device.status !== 'offline'" class="pad-wrap">
       <TouchPad @move="movePad" @press="sendAtPointer" @scroll="sendAtPointer('scroll', $event)" />
@@ -290,11 +418,11 @@
 
     <!-- 底部控制台（拇指区） -->
     <div class="control-dock">
-      <!-- 单行实时步骤反馈 + 最近任务折叠入口 -->
-      <div class="trace-line" aria-live="polite">
+      <!-- 单行实时步骤反馈 + 最近任务折叠入口（仅在运行中、有状态反馈或有记录时展示，空闲不占首屏高度） -->
+      <div v-if="isRunning || liveTrace || recentTasks.length > 0" class="trace-line" aria-live="polite">
         <div class="trace-left">
           <span class="dot" :class="isRunning ? 'busy' : 'online'"></span>
-          <button class="trace-msg" :class="{ expanded: traceExpanded }" :aria-expanded="traceExpanded" @click="traceExpanded = !traceExpanded">{{ liveTrace || '点屏操控 · 发指令可直接输入到当前窗口' }}</button>
+          <button class="trace-msg" :class="{ expanded: traceExpanded }" :aria-expanded="traceExpanded" @click="traceExpanded = !traceExpanded">{{ liveTrace || '最近任务记录' }}</button>
         </div>
         <div class="trace-right">
           <span v-if="liveStep > 0" class="mono trace-step">步 {{ liveStep }}</span>
@@ -429,7 +557,7 @@ import FullscreenButton from './FullscreenButton.vue'
 import TouchPad from './TouchPad.vue'
 import { useScreenViewport } from '../composables/useScreenViewport'
 import { offsetPointer, type PadAction } from '../utils/touchpad'
-import { api, type Approval, type DeviceDTO, type TaskRunDTO } from '../api/client'
+import { api, type Approval, type DeviceDTO, type StreamStateDTO, type TaskRunDTO } from '../api/client'
 import { WavVoiceRecorder } from '../utils/recorder'
 
 const props = defineProps<{
@@ -439,6 +567,8 @@ const props = defineProps<{
   displayId: number
   localPreview: boolean
   previewPaused: boolean
+  networkMs: number | null
+  streamState: StreamStateDTO | null
   frameSrc: string
   frameMeta: { srcWidth: number; srcHeight: number } | null
   isRunning: boolean
@@ -542,6 +672,9 @@ const phrases = [
   { label: '跑测试', text: '运行本次改动相关的测试并汇报结果。' },
 ]
 const directInputRef = ref<HTMLTextAreaElement | null>(null)
+const fsInputRef = ref<HTMLInputElement | null>(null)
+const fsHudCollapsed = ref(false)
+const fsInputOpen = ref(false)
 const prompt = ref('')
 const runMode = ref<'dry-run' | 'live'>('live')
 const confirmations = ref(true)
@@ -551,7 +684,9 @@ const voiceAutoSend = ref(false)
 const isRecording = ref(false)
 const transcribing = ref(false)
 const lastInputType = ref<'text' | 'voice'>('text')
-const ripple = ref<{ x: number; y: number } | null>(null)
+const ripple = ref<{ x: number; y: number; action: 'click' | 'double' | 'right_click'; id: number } | null>(null)
+let rippleTimer: number | undefined
+let rippleSeq = 0
 const directTextOpen = ref(false)
 const directTextVal = ref('')
 const moreKeys = ref(false)
@@ -609,10 +744,22 @@ function cancelMove() {
   pendingMove = 0
 }
 
-onBeforeUnmount(cancelMove)
+onBeforeUnmount(() => {
+  cancelMove()
+  window.clearTimeout(rippleTimer)
+})
+watch(isFullscreen, (active) => {
+  if (!active) {
+    fsHudCollapsed.value = false
+    fsInputOpen.value = false
+  }
+})
 watch([() => props.device?.id, () => props.displayId, () => !!props.frameSrc, () => props.device?.status === 'offline'], () => {
   cancelMove()
+  window.clearTimeout(rippleTimer)
+  ripple.value = null
   padOpen.value = false
+  fsInputOpen.value = false
   resetZoom()
   cursor.value = { x: 0.5, y: 0.5 }
   pointerMode.value = 'click'
@@ -639,6 +786,99 @@ const qualities = [
   { id: 'standard' as const, label: '标准' },
   { id: 'hd' as const, label: '高清' },
 ]
+
+const qualityLabelMap: Record<'eco' | 'standard' | 'hd', string> = {
+  eco: '省流',
+  standard: '标准',
+  hd: '高清',
+}
+
+const currentQualityLabel = computed(() => qualityLabelMap[quality.value])
+
+const effectiveQualityLabel = computed(() => {
+  const eff = props.streamState?.effectiveQuality || quality.value
+  return qualityLabelMap[eff]
+})
+
+function isAdaptedTo(id: 'eco' | 'standard' | 'hd'): boolean {
+  return Boolean(props.streamState?.adapted && props.streamState.effectiveQuality === id && quality.value !== id)
+}
+
+const latencyTone = computed(() => {
+  const ms = props.networkMs
+  if (ms == null) return ''
+  if (ms <= 80) return 'lat-good'
+  if (ms <= 180) return 'lat-mid'
+  return 'lat-slow'
+})
+
+const streamDetailLine = computed(() => {
+  if (!props.device || !props.frameSrc) return ''
+  const parts: string[] = []
+  if (props.streamState) {
+    parts.push(props.streamState.codec === 'h264' ? 'H.264 硬编码' : 'WebP 兼容')
+    parts.push(props.streamState.remote ? '公网链路' : '局域网直连')
+    if (props.streamState.adapted) {
+      parts.push(`弱网暂用${effectiveQualityLabel.value}`)
+    }
+  }
+  if (props.networkMs != null) parts.push(`往返 ${props.networkMs}ms`)
+  return parts.join(' · ')
+})
+
+const streamTooltip = computed(() => {
+  if (!props.device) return '选择设备'
+  return streamDetailLine.value ? `${props.device.name} · ${streamDetailLine.value}` : props.device.name
+})
+
+function lightHaptic() {
+  try {
+    if (navigator.vibrate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      navigator.vibrate(6)
+    }
+  } catch {
+    // 忽略不支持触觉反馈的环境
+  }
+}
+
+function cycleQuality() {
+  const order: Array<'eco' | 'standard' | 'hd'> = ['eco', 'standard', 'hd']
+  const next = order[(order.indexOf(quality.value) + 1) % order.length]
+  setQuality(next)
+}
+
+function toggleFsPad() {
+  padOpen.value = !padOpen.value
+  if (padOpen.value) fsInputOpen.value = false
+}
+
+async function toggleFsInput() {
+  fsInputOpen.value = !fsInputOpen.value
+  if (fsInputOpen.value) {
+    padOpen.value = false
+    await nextTick()
+    fsInputRef.value?.focus()
+  }
+}
+
+function insertFsPhrase(value: string) {
+  const next = directTextVal.value ? directTextVal.value + '\n' + value : value
+  if (next.length > 1000) return emit('toast', '超过 1000 字，请分段输入')
+  directTextVal.value = next
+  fsInputRef.value?.focus()
+}
+
+function submitFsText(pressEnter: boolean) {
+  if (!props.frameSrc || !props.connected) return emit('toast', '等待画面恢复后再输入')
+  const text = directTextVal.value
+  if (!text) return
+  emit('direct-text', text, pressEnter, () => {
+    lightHaptic()
+    directTextVal.value = ''
+    fsInputOpen.value = false
+    emit('toast', pressEnter ? '已输入并回车' : '已输入到远程窗口')
+  })
+}
 
 const shelf = ref<InstanceType<typeof AppShelf> | null>(null)
 let lastSubmit = -Infinity
@@ -707,10 +947,14 @@ function onScreenClick(ev: MouseEvent, action: string) {
   const ny = Math.max(0, Math.min(1, point.y))
   cancelMove()
   cursor.value = { x: nx, y: ny }
-  ripple.value = { x: nx * 100, y: ny * 100 }
-  window.setTimeout(() => {
+  const kind: 'click' | 'double' | 'right_click' =
+    action === 'right_click' ? 'right_click' : action === 'double' ? 'double' : 'click'
+  ripple.value = { x: nx * 100, y: ny * 100, action: kind, id: ++rippleSeq }
+  window.clearTimeout(rippleTimer)
+  rippleTimer = window.setTimeout(() => {
     ripple.value = null
-  }, 360)
+  }, kind === 'double' ? 460 : 380)
+  lightHaptic()
   emit('mouse', { action, x: nx, y: ny, display_id: props.displayId })
   if (pointerMode.value !== 'click') {
     pointerMode.value = 'click'
@@ -878,6 +1122,19 @@ async function toggleVoice() {
   border-bottom: 1px solid var(--separator);
   background: var(--surface);
 }
+.switcher-telemetry {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--surface-secondary);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
 .switcher button {
   display: flex;
   gap: 8px;
@@ -965,8 +1222,24 @@ async function toggleVoice() {
 
 .pill-lat {
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pill-lat.lat-good,
+.fs-lat.lat-good {
+  color: var(--ok-text);
+}
+
+.pill-lat.lat-mid,
+.fs-lat.lat-mid {
+  color: var(--warn-text);
+}
+
+.pill-lat.lat-slow,
+.fs-lat.lat-slow {
+  color: var(--danger-text);
 }
 
 .watcher-pill {
@@ -999,12 +1272,32 @@ async function toggleVoice() {
 }
 
 .apple-seg button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   font-size: 12px;
   font-weight: 500;
   padding: 4px 11px;
   border-radius: 999px;
   color: var(--muted);
+  white-space: nowrap;
   transition: background-color 0.18s var(--ease-apple), color 0.18s var(--ease-apple), box-shadow 0.18s var(--ease-apple);
+}
+
+.apple-seg button.adapted {
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
+.adapt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px var(--warn-dim);
 }
 
 .apple-seg button.on {
@@ -1035,6 +1328,7 @@ async function toggleVoice() {
   min-height: 310px;
   border-radius: var(--radius-lg);
   background: var(--stage-canvas);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1112,14 +1406,41 @@ async function toggleVoice() {
   margin-left: -12px;
   margin-top: -12px;
   border-radius: 50%;
-  border: 2px solid #30d158;
+  border: 2px solid #409cff;
+  background: rgba(64, 156, 255, 0.16);
   pointer-events: none;
-  animation: pop 0.35s ease-out forwards;
+  animation: pop 0.36s var(--ease-apple) forwards;
+}
+
+.tap-ripple.is-right_click {
+  border-color: #ff9f0a;
+  background: rgba(255, 159, 10, 0.2);
+}
+
+.tap-ripple.is-double {
+  border-color: #30d158;
+  background: rgba(48, 209, 88, 0.14);
+  animation: pop-double 0.45s var(--ease-apple) forwards;
+}
+
+.tap-ripple.is-double::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid #30d158;
+  animation: pop 0.42s 0.06s var(--ease-apple) forwards;
 }
 
 @keyframes pop {
-  from { transform: scale(0.4); opacity: 1; }
-  to { transform: scale(1.6); opacity: 0; }
+  from { transform: scale(0.35); opacity: 1; }
+  to { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes pop-double {
+  0% { transform: scale(0.35); opacity: 1; }
+  45% { transform: scale(1.1); opacity: 0.9; }
+  100% { transform: scale(1.75); opacity: 0; }
 }
 
 .pad-pointer {
@@ -1133,12 +1454,89 @@ async function toggleVoice() {
   margin: 8px 14px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--muted);
   font-size: 12px;
 }
 
-.vp-badge { margin-right: auto }
+.vp-left,
+.vp-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vp-badge {
+  margin-right: auto;
+  padding-left: 2px;
+  white-space: nowrap;
+}
+
+.vp-mode-pill,
+.vp-adapt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vp-mode-pill {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.vp-adapt-pill {
+  background: var(--warn-dim);
+  color: var(--warn-text);
+}
+
+.vp-res {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.scroll-pair {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 10px;
+  background: var(--surface-secondary);
+  overflow: hidden;
+  border: 1px solid var(--separator);
+}
+
+.vp-scroll-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  transition: background-color 0.14s var(--ease-apple), color 0.14s var(--ease-apple);
+}
+
+.vp-scroll-btn + .vp-scroll-btn {
+  border-left: 1px solid var(--separator);
+}
+
+.vp-scroll-btn:hover {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.vp-scroll-btn:active {
+  background: var(--surface-tertiary);
+}
 
 .vp-mini-btn, .pad-toggle {
   display: inline-flex;
@@ -1151,9 +1549,10 @@ async function toggleVoice() {
   border-radius: 10px;
   color: var(--fg);
   background: var(--surface-secondary);
+  transition: background-color 0.14s var(--ease-apple), color 0.14s var(--ease-apple);
 }
 
-.pad-toggle[aria-expanded="true"], .vp-meta button:hover {
+.pad-toggle[aria-expanded="true"], .vp-mini-btn:hover, .pad-toggle:hover {
   color: var(--accent-text);
   background: var(--accent-dim);
 }
@@ -1230,6 +1629,11 @@ async function toggleVoice() {
   height: 34px;
   padding: 0 12px;
   font-size: 12.5px;
+}
+
+.direct-actions .btn-outline {
+  background: var(--surface);
+  border: 1px solid var(--separator-strong);
 }
 
 .direct-close {
@@ -1429,24 +1833,37 @@ async function toggleVoice() {
 .kbtn {
   height: 34px;
   border-radius: 9px;
-  background: var(--surface-secondary);
+  background: var(--surface);
+  border: 1px solid var(--separator);
   box-shadow: var(--shadow-key);
   color: var(--fg);
   font-size: 12px;
   font-weight: 500;
-  transition: background-color 0.14s var(--ease-apple), color 0.14s var(--ease-apple), transform 0.1s var(--ease-apple);
+  transition: background-color 0.14s var(--ease-apple), color 0.14s var(--ease-apple), border-color 0.14s var(--ease-apple), transform 0.1s var(--ease-apple);
+}
+
+:root[data-theme='dark'] .kbtn {
+  background: var(--surface-secondary);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .kbtn:hover {
+  background: var(--surface-secondary);
+  border-color: var(--separator-strong);
+}
+
+:root[data-theme='dark'] .kbtn:hover {
   background: var(--surface-tertiary);
 }
 
 .kbtn:active {
   transform: translateY(1px);
+  box-shadow: none;
 }
 
 .kbtn.on {
   background: var(--accent);
+  border-color: transparent;
   color: #ffffff;
   font-weight: 600;
   box-shadow: none;
@@ -1583,11 +2000,41 @@ async function toggleVoice() {
 
   .control-dock {
     padding: 10px 10px max(12px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  /* 手机端执行策略条压缩为单行横向滑动，不把模型胶囊孤零零挤到第二行 */
+  .meta-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 1px;
+  }
+
+  .meta-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .meta-bar > * {
+    flex-shrink: 0;
+  }
+
+  .meta-chip,
+  .model-chip {
+    padding: 0 9px;
+    font-size: 11.5px;
   }
 
   .model-chip {
-    margin-left: 0;
-    max-width: 100%;
+    margin-left: auto;
+    max-width: 140px;
+  }
+
+  .model-chip span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .kbtn {
@@ -1598,18 +2045,21 @@ async function toggleVoice() {
 @media (max-width: 560px) {
   .stage-top { padding: 8px 10px; gap: 6px; }
   .pill-group { gap: 4px; flex: 1; flex-wrap: nowrap; }
-  .dynamic-pill { min-width: 0; height: 38px; padding: 0 10px; }
-  .disp-pill { flex: none; padding: 0 7px; height: 38px; }
-  .pill-lat, .pill-sep { display: none; }
-  .stage-top .apple-seg button { min-height: 32px; padding: 4px 8px; }
-  .stage-shell .direct-btn { padding: 0 8px; }
+  .dynamic-pill { min-width: 0; height: 36px; padding: 0 9px; gap: 5px; }
+  .disp-pill { flex: none; padding: 0 7px; height: 36px; gap: 4px; }
+  .pill-sep { display: none; }
+  .pill-lat { font-size: 11px; }
+  .stage-top .apple-seg button { min-height: 30px; padding: 4px 8px; }
+  .stage-shell .direct-btn { padding: 0 10px; }
   .direct-actions { flex-wrap: wrap; }
   .snippets .kbtn { padding: 0 9px; }
-  .vp-meta { gap: 5px; margin: 8px 10px; }
-  .vp-meta .vp-mini-btn, .vp-meta .pad-toggle { min-height: 38px; padding: 0 9px; gap: 4px; }
+  .vp-meta { gap: 6px; margin: 8px 10px; }
+  .vp-meta .vp-mini-btn, .vp-meta .pad-toggle { min-height: 36px; padding: 0 9px; gap: 4px; }
+  .vp-scroll-btn { min-height: 34px; padding: 0 9px; }
   .vp-meta .vp-badge { display: none; }
 }
 @media (max-width: 355px) {
+  .pill-lat { display: none; }
   .stage-top .apple-seg button { padding: 4px 6px; }
   .stage-top:has(.disp-pill) .apple-seg { width: 100%; }
   .stage-top:has(.disp-pill) .apple-seg button { flex: 1; }
@@ -1690,19 +2140,43 @@ async function toggleVoice() {
   scrollbar-width: none;
 }
 
+.fs-hud.collapsed {
+  padding: 4px;
+  background: rgba(28, 28, 30, 0.58);
+}
+
 .fs-hud::-webkit-scrollbar {
   display: none;
+}
+
+.fs-collapse-btn {
+  width: 32px;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.fs-expand-pill {
+  height: 32px;
+  padding: 0 10px;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .fs-device-tag {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px 0 6px;
+  padding: 0 8px 0 4px;
   color: rgba(245, 245, 247, 0.88);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.fs-lat {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.92;
 }
 
 .fs-hud-btn {
@@ -1733,6 +2207,113 @@ async function toggleVoice() {
 
 .fs-hud-btn.fs-exit {
   background: rgba(255, 255, 255, 0.2);
+}
+
+.fs-input-drawer {
+  position: absolute;
+  left: max(12px, var(--fs-left));
+  right: max(12px, var(--fs-right));
+  bottom: max(12px, var(--fs-bottom));
+  z-index: 94;
+  max-width: 560px;
+  margin: 0 auto;
+  border-radius: var(--radius-lg);
+  background: rgba(28, 28, 30, 0.88);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fs-quick-keys {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.fs-quick-keys::-webkit-scrollbar {
+  display: none;
+}
+
+.fs-key-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.14s var(--ease-apple);
+}
+
+.fs-key-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.fs-key-btn.on {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.fs-key-btn.phrase {
+  background: rgba(64, 156, 255, 0.22);
+  color: #8cc4ff;
+}
+
+.fs-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fs-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+  font-size: 16px;
+}
+
+.fs-text-input::placeholder {
+  color: rgba(235, 235, 245, 0.56);
+}
+
+.fs-text-input:focus {
+  border-color: var(--accent-text);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.fs-send-sub {
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fs-send-main {
+  height: 40px;
+  padding: 0 15px;
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fs-pad-drawer {

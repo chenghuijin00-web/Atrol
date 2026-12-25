@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import base64
-import hashlib
+import zlib
 import io
 import time
 from dataclasses import dataclass
@@ -26,6 +26,9 @@ class QualityPreset:
 
 
 QUALITY_PRESETS: dict[str, QualityPreset] = {
+    "wan-eco": QualityPreset(max_width=704, fps=7.0, quality=40),
+    "wan-standard": QualityPreset(max_width=960, fps=10.0, quality=52),
+    "wan-hd": QualityPreset(max_width=1280, fps=12.0, quality=66),
     "eco": QualityPreset(max_width=960, fps=4.0, quality=58),
     "standard": QualityPreset(max_width=1280, fps=8.0, quality=70),
     "hd": QualityPreset(max_width=1600, fps=11.0, quality=80),
@@ -57,7 +60,7 @@ class ScreenStreamer:
     """单显示器高速抓屏器，支持静止画面降帧与锁屏检测。"""
 
     def __init__(self) -> None:
-        self._last_sig: bytes = b""
+        self._last_sig: int | None = None
         self._last_display_id: int | None = None
         self._last_sent_at: float = 0.0
 
@@ -90,9 +93,8 @@ class ScreenStreamer:
             # 直接映射 BGRA 缓冲区。缩放对各通道独立处理，等缩小后再交换红蓝。
             img = Image.frombuffer("RGBX", shot.size, shot.raw, "raw", "RGBX", 0, 1)
 
-        # 快速生成 32x18 缩略哈希判断屏幕是否静止（静止时每 1.5s 仅发一次保活帧）
-        thumb = img.resize((32, 18), Image.Resampling.BILINEAR)
-        sig = hashlib.blake2b(thumb.tobytes(), digest_size=12).digest()
+        # Hash the mapped source buffer without filtering a second thumbnail.
+        sig = zlib.crc32(shot.raw)
         now = time.time()
         if not force and sig == self._last_sig and (now - self._last_sent_at) < 1.5:
             return None
@@ -100,7 +102,12 @@ class ScreenStreamer:
         src_w, src_h = img.size
         if src_w > preset.max_width:
             scale = preset.max_width / float(src_w)
-            img = img.resize((preset.max_width, max(1, int(round(src_h * scale)))), Image.Resampling.BILINEAR)
+            size = (preset.max_width, max(1, int(round(src_h * scale))))
+            factor = src_w // preset.max_width
+            if factor >= 2:
+                img = img.reduce(factor)
+            if img.size != size:
+                img = img.resize(size, Image.Resampling.BILINEAR)
 
         del shot
         img = Image.frombytes("RGB", img.size, img.tobytes(), "raw", "BGRX")

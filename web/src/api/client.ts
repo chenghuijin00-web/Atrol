@@ -22,6 +22,14 @@ export interface DisplayInfo {
 export interface QuickApp { id: string; name: string; running: boolean; window?: string }
 export interface Approval { task_id: string; request_id: string; reason: string; expires: number }
 
+export interface StreamStateDTO {
+  codec: 'h264' | 'webp'
+  requestedQuality: 'eco' | 'standard' | 'hd'
+  effectiveQuality: 'eco' | 'standard' | 'hd'
+  adapted: boolean
+  remote: boolean
+}
+
 export interface DeviceDTO {
   id: string
   user_id: number

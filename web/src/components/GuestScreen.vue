@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import FullscreenButton from './FullscreenButton.vue'
 import TouchPad from './TouchPad.vue'
 import { useScreenViewport } from '../composables/useScreenViewport'
@@ -25,7 +25,8 @@ const danmakuHintErr = ref(false)
 const pad = ref(false)
 const pointerMode = ref<PadAction>('click')
 const cursor = ref({ x: 0.5, y: 0.5 })
-const ripple = ref<{ x: number; y: number } | null>(null)
+const ripple = ref<{ x: number; y: number; action: PadAction; id: number } | null>(null)
+let rippleSeq = 0
 const stageWrapRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLElement | null>(null)
 const imgRef = ref<HTMLImageElement | null>(null)
@@ -56,6 +57,13 @@ const canInput = computed(() => phase.value === 'ready' && control.value && !!fr
 const canDanmaku = computed(() => phase.value === 'ready' && !!frame.value)
 const showDanmakuBar = computed(() => canDanmaku.value && (!control.value || danmakuOpen.value))
 const fsDanmakuOpen = ref(false)
+const fsHudCollapsed = ref(false)
+watch(isFullscreen, (active) => {
+  if (!active) {
+    fsHudCollapsed.value = false
+    fsDanmakuOpen.value = false
+  }
+})
 const danmakuColors = [
   { id: 'white' as const, label: '纯白', hex: '#f5f5f7' },
   { id: 'blue' as const, label: '天蓝', hex: '#64b5ff' },
@@ -122,7 +130,7 @@ function finish(reason = '已退出共享。') {
   cancelAnimationFrame(pending)
   pending = 0
   frame.value = draft.value = danmakuDraft.value = danmakuHint.value = name.value = expires.value = expiresShort.value = ''
-  control.value = pad.value = danmakuOpen.value = fsDanmakuOpen.value = danmakuHintErr.value = false
+  control.value = pad.value = danmakuOpen.value = fsDanmakuOpen.value = fsHudCollapsed.value = danmakuHintErr.value = false
   if (isFullscreen.value) void exitFullscreen()
   resetZoom()
   pointerMode.value = 'click'
@@ -153,9 +161,10 @@ function connect() {
     return
   }
   socket = ws
+  let receipts = false
   timeout = window.setTimeout(() => finish('连接超时，请检查网络后重试。'), 20000)
   ws.onopen = () => {
-    if (socket === ws) ws.send(JSON.stringify({ token }))
+    if (socket === ws) ws.send(JSON.stringify({ token, frame_ack: true }))
   }
   ws.onclose = (event) => {
     if (socket !== ws) return
@@ -188,6 +197,7 @@ function connect() {
         return
       }
       window.clearTimeout(timeout)
+      receipts = msg.frame_ack === true
       phase.value = 'ready'
       name.value = msg.name || '共享屏幕'
       control.value = msg.permission === 'control'
@@ -198,6 +208,7 @@ function connect() {
       if (msg.ok) setDanmakuHint('弹幕已发送到对方屏幕右下角')
       else setDanmakuHint(String(msg.message || '发送太快，请稍后再试'), true)
     } else if (msg?.type === 'screen.frame' && phase.value === 'ready' && msg.data) {
+      if (receipts && ws.readyState === WebSocket.OPEN) ws.send('{"type":"screen.ack"}')
       width = Number(msg.src_width || msg.width)
       height = Number(msg.src_height || msg.height)
       if (width > 0 && height > 0) updateAspectRatio(width, height)
@@ -228,11 +239,11 @@ function point(event: MouseEvent, action: PadAction) {
   const { x, y } = imagePoint(box, event.clientX, event.clientY)
   if (x >= 0 && x < 1 && y >= 0 && y < 1) {
     cursor.value = { x, y }
-    ripple.value = { x: x * 100, y: y * 100 }
+    ripple.value = { x: x * 100, y: y * 100, action, id: ++rippleSeq }
     window.clearTimeout(rippleTimer)
     rippleTimer = window.setTimeout(() => {
       ripple.value = null
-    }, 360)
+    }, action === 'double' ? 460 : 380)
     mouse(action)
     if (pointerMode.value !== 'click') {
       pointerMode.value = 'click'
@@ -380,59 +391,86 @@ function sendDanmaku() {
         <!-- 深黑屏幕画布（支持全屏与双指缩放拖放） -->
         <div ref="stageWrapRef" class="stage-wrap" :class="{ 'is-fullscreen': isFullscreen }">
           <div class="screen-plane" :class="{ rotated }">
-            <!-- 全屏悬浮控制条 -->
-            <div v-if="isFullscreen" class="fs-hud" role="toolbar" aria-label="全屏控制条">
-              <span class="fs-title-tag">
-                <span class="dot online"></span>
-                <span>{{ name }}</span>
-              </span>
-              <button
-                v-if="frame"
-                type="button"
-                class="fs-hud-btn"
-                :class="{ on: zoom > 1 }"
-                aria-label="全屏切换放大倍数"
-                @click="cycleZoom"
-              >
-                {{ zoomBadgeText }}
-              </button>
-              <button
-                v-if="frame && zoom > 1"
-                type="button"
-                class="fs-hud-btn"
-                @click="resetZoom"
-              >
-                还原
-              </button>
-              <button
-                v-if="canInput"
-                type="button"
-                class="fs-hud-btn"
-                :class="{ on: pad }"
-                @click="pad = !pad; if (pad) fsDanmakuOpen = false"
-              >
-                触控板
-              </button>
-              <button
-                v-if="canDanmaku"
-                type="button"
-                class="fs-hud-btn"
-                :class="{ on: fsDanmakuOpen }"
-                @click="fsDanmakuOpen = !fsDanmakuOpen; if (fsDanmakuOpen) pad = false"
-              >
-                发弹幕
-              </button>
-              <button
-                type="button"
-                class="fs-hud-btn fs-exit"
-                aria-label="退出全屏"
-                @click="exitFullscreen"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
-                </svg>
-                <span>退出全屏</span>
-              </button>
+            <!-- 全屏悬浮控制条（可收起至边角，避免遮挡远程窗口右上角按钮） -->
+            <div v-if="isFullscreen" class="fs-hud" :class="{ collapsed: fsHudCollapsed }" role="toolbar" aria-label="全屏控制条">
+              <template v-if="fsHudCollapsed">
+                <button
+                  type="button"
+                  class="fs-hud-btn fs-expand-pill"
+                  aria-label="展开全屏控制条"
+                  title="展开控制条"
+                  @click="fsHudCollapsed = false"
+                >
+                  <span class="dot online"></span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M15 18l-6-6 6-6" />
+                  </svg>
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="fs-hud-btn fs-collapse-btn"
+                  aria-label="收起全屏控制条"
+                  title="收起至角落"
+                  @click="fsHudCollapsed = true"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 18l6-6-6-6" />
+                  </svg>
+                </button>
+                <span class="fs-title-tag">
+                  <span class="dot online"></span>
+                  <span>{{ name }}</span>
+                </span>
+                <button
+                  v-if="frame"
+                  type="button"
+                  class="fs-hud-btn"
+                  :class="{ on: zoom > 1 }"
+                  aria-label="全屏切换放大倍数"
+                  @click="cycleZoom"
+                >
+                  {{ zoomBadgeText }}
+                </button>
+                <button
+                  v-if="frame && zoom > 1"
+                  type="button"
+                  class="fs-hud-btn"
+                  @click="resetZoom"
+                >
+                  还原
+                </button>
+                <button
+                  v-if="canInput"
+                  type="button"
+                  class="fs-hud-btn"
+                  :class="{ on: pad }"
+                  @click="pad = !pad; if (pad) fsDanmakuOpen = false"
+                >
+                  触控板
+                </button>
+                <button
+                  v-if="canDanmaku"
+                  type="button"
+                  class="fs-hud-btn"
+                  :class="{ on: fsDanmakuOpen }"
+                  @click="fsDanmakuOpen = !fsDanmakuOpen; if (fsDanmakuOpen) pad = false"
+                >
+                  发弹幕
+                </button>
+                <button
+                  type="button"
+                  class="fs-hud-btn fs-exit"
+                  aria-label="退出全屏"
+                  @click="fsHudCollapsed = false; exitFullscreen()"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+                  </svg>
+                  <span>退出全屏</span>
+                </button>
+              </template>
             </div>
 
             <div
@@ -471,7 +509,9 @@ function sendDanmaku() {
                 </svg>
                 <span
                   v-if="ripple"
+                  :key="ripple.id"
                   class="tap-ripple"
+                  :class="`is-${ripple.action}`"
                   :style="{ left: ripple.x + '%', top: ripple.y + '%' }"
                 ></span>
               </div>
@@ -935,6 +975,7 @@ function sendDanmaku() {
   flex: 1;
   border-radius: var(--radius-lg);
   background: var(--stage-canvas);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1018,8 +1059,26 @@ function sendDanmaku() {
   scrollbar-width: none;
 }
 
+.fs-hud.collapsed {
+  padding: 4px;
+  background: rgba(28, 28, 30, 0.58);
+}
+
 .fs-hud::-webkit-scrollbar {
   display: none;
+}
+
+.fs-collapse-btn {
+  width: 32px;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.fs-expand-pill {
+  height: 32px;
+  padding: 0 10px;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .fs-title-tag {
@@ -1171,14 +1230,34 @@ function sendDanmaku() {
   margin-left: -12px;
   margin-top: -12px;
   border-radius: 50%;
-  border: 2px solid #30d158;
+  border: 2px solid #409cff;
+  background: rgba(64, 156, 255, 0.16);
   pointer-events: none;
-  animation: guest-pop 0.35s ease-out forwards;
+  animation: guest-pop 0.36s var(--ease-apple) forwards;
+}
+
+.tap-ripple.is-right_click {
+  border-color: #ff9f0a;
+  background: rgba(255, 159, 10, 0.2);
+}
+
+.tap-ripple.is-double {
+  border-color: #30d158;
+  background: rgba(48, 209, 88, 0.14);
+}
+
+.tap-ripple.is-double::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid #30d158;
+  animation: guest-pop 0.42s 0.06s var(--ease-apple) forwards;
 }
 
 @keyframes guest-pop {
-  from { transform: scale(0.4); opacity: 1; }
-  to { transform: scale(1.6); opacity: 0; }
+  from { transform: scale(0.35); opacity: 1; }
+  to { transform: scale(1.65); opacity: 0; }
 }
 
 .stage-waiting {

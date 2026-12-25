@@ -217,6 +217,7 @@ class AgentDaemon:
                 await stream_video(disp, quality, self._ws.send)
             except Exception as exc:
                 print(f"[Agent] DXGI fallback: {type(exc).__name__}")
+        print(f"[Agent] WebP display={disp} {quality}", flush=True)
         streamer = ScreenStreamer()
         preset = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["standard"])
         while True:
@@ -234,7 +235,10 @@ class AgentDaemon:
         mtype = msg.get("type")
         if mtype == "screen.start":
             self._streams = {
-                int(item.get("display_id") or 1): (str(item.get("quality") or "standard"), item.get("codec") == "h264")
+                int(item.get("display_id") or 1): (
+                    ("wan-" if item.get("remote") else "") + str(item.get("quality") or "standard"),
+                    item.get("codec") == "h264",
+                )
                 for item in msg.get("streams") or [msg]
             }
             self._stream_changed.set()
